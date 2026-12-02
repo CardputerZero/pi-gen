@@ -1,0 +1,41 @@
+name: Normalize Imager OS List
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: imager-os-list
+  cancel-in-progress: false
+
+jobs:
+  normalize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts
+      - name: Test manifest policy
+        run: python3 -m unittest discover -s scripts -p 'test_normalize_os_list.py'
+      - name: Setup ossutil
+        uses: manyuanrong/setup-ossutil@v3.0
+        with:
+          endpoint: oss-cn-shenzhen.aliyuncs.com
+          access-key-id: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          access-key-secret: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+      - name: Download the live manifest
+        run: ossutil cp oss://cardputer-zero-repo/os-list.json os-list.json
+      - name: Back up the previous manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-list-before-normalization
+          path: os-list.json
+          retention-days: 30
+      - name: Normalize the live manifest without uploading images
+        run: |
+          set -euo pipefail
+          python3 scripts/normalize_os_list.py --json os-list.json
+          python3 -m json.tool os-list.json >/dev/null
+          ossutil cp -f os-list.json oss://cardputer-zero-repo/os-list.json
