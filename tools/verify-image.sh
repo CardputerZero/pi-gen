@@ -375,6 +375,41 @@ else
     fail "dtoverlays source commit MISSING or invalid"
 fi
 
+CARD_NVRAM_PATH="usr/lib/firmware/updates/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt"
+CARD_NVRAM_STAT=$(debugfs -R "stat ${CARD_NVRAM_PATH}" "$TMPDIR/root.ext4" 2>/dev/null || true)
+if printf '%s\n' "$CARD_NVRAM_STAT" | grep -Eq "Type:[[:space:]]+regular" &&
+   printf '%s\n' "$CARD_NVRAM_STAT" | grep -Eq "Mode:[[:space:]]+0644"; then
+    pass "brcmfmac43439 NVRAM override present (regular 0644)"
+else
+    fail "brcmfmac43439 NVRAM override MISSING or wrong type/mode"
+fi
+
+CARD_NVRAM=$(debugfs -R "cat ${CARD_NVRAM_PATH}" "$TMPDIR/root.ext4" 2>/dev/null || true)
+for card_nvram_line in "btc_mode=1" "btc_params8=0x4e20" "btc_params1=0x7530"; do
+    CARD_NVRAM_COUNT=$(printf '%s\n' "$CARD_NVRAM" | grep -Fxc -- "$card_nvram_line" || true)
+    if [ "$CARD_NVRAM_COUNT" = "1" ]; then
+        pass "NVRAM override: $card_nvram_line"
+    else
+        fail "NVRAM override: $card_nvram_line missing or duplicated (count=$CARD_NVRAM_COUNT)"
+    fi
+done
+
+if printf '%s\n' "$CARD_NVRAM" | grep -Eq '^btc_mode=0[[:space:]]*$'; then
+    fail "NVRAM override still has active btc_mode=0"
+else
+    pass "NVRAM override: no active btc_mode=0"
+fi
+
+CARD_KVER=$(debugfs -R "ls lib/modules" "$TMPDIR/root.ext4" 2>/dev/null | grep -o '[0-9][^ ]*rpi-v8' | head -1 || true)
+if [ -z "$CARD_KVER" ]; then
+    fail "cannot determine kernel version for NVRAM override check"
+elif debugfs -R "stat usr/lib/firmware/updates/${CARD_KVER}/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt" \
+    "$TMPDIR/root.ext4" 2>/dev/null | grep -q "Inode:"; then
+    fail "higher-priority versioned NVRAM override present"
+else
+    pass "no higher-priority versioned NVRAM override"
+fi
+
 echo ""
 echo "[5/7] APPLaunch"
 
