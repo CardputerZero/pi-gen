@@ -30,11 +30,14 @@ def split_eol(line):
 
 
 def active_key(body):
-    if body.lstrip().startswith("#"):
+    stripped = body.lstrip()
+    if stripped.startswith("#"):
         return None
     for key in VALUES:
         if body.startswith(key + "="):
             return key
+        if stripped.startswith(key + "="):
+            raise NvramError(f"managed key line has leading whitespace: {body!r}")
     return None
 
 
@@ -126,7 +129,11 @@ def transform(text):
 
 def write_target(root, text):
     target_dir = resolve_in_root(root, TARGET_DIR_REL)
-    target_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    old_umask = os.umask(0o022)
+    try:
+        target_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    finally:
+        os.umask(old_umask)
     if not target_dir.is_dir():
         raise NvramError(f"target directory is not a directory: {target_dir}")
     os.chmod(target_dir, 0o755)

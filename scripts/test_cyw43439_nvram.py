@@ -45,6 +45,7 @@ class Cyw43439NvramTests(unittest.TestCase):
         link = root / LINK_REL
         link.parent.mkdir(parents=True)
         os.symlink(link_target, link)
+        os.symlink("usr/lib", root / "lib")
         return root
 
     def run_script(self, rootfs=None):
@@ -69,7 +70,13 @@ class Cyw43439NvramTests(unittest.TestCase):
         self.assertFalse(target.is_symlink())
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE(target.parent.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(target.parent.parent.stat().st_mode), 0o755)
         self.assertEqual(target.read_text(encoding="utf-8"), DEFAULT_EXPECTED)
+        self.assertTrue((root / "lib").is_symlink())
+        self.assertEqual(
+            (root / "lib" / "firmware/updates/brcm" / TARGET_REL.name).read_text(encoding="utf-8"),
+            DEFAULT_EXPECTED,
+        )
         self.assertEqual((root / SOURCE_REL).read_bytes(), source_bytes)
         self.assertTrue((root / LINK_REL).is_symlink())
         self.assertEqual(os.readlink(root / LINK_REL), "../cypress/cyfmac43439-sdio.txt")
@@ -142,6 +149,47 @@ class Cyw43439NvramTests(unittest.TestCase):
 
     def test_duplicate_parameter_fails(self):
         root = self.make_rootfs("btc_mode=0\nbtc_params8=0x1\nbtc_params8=0x2\n")
+        result = self.run_script(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((root / TARGET_REL).exists())
+
+    def test_permissions_ignore_umask(self):
+        root = self.make_rootfs()
+        old_umask = os.umask(0o077)
+        try:
+            result = self.run_script(root)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = root / TARGET_REL
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(target.parent.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(target.parent.parent.stat().st_mode), 0o755)
+
+    def test_replaces_existing_target_symlink_without_following(self):
+        root = self.make_rootfs()
+        target = root / TARGET_REL
+        target.parent.mkdir(parents=True)
+        sentinel = root / "sentinel.txt"
+        sentinel.write_text("keep\n", encoding="utf-8")
+        os.symlink(sentinel.resolve(), target)
+        result = self.run_script(root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep\n")
+        self.assertFalse(target.is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), DEFAULT_EXPECTED)
+
+    def test_failed_replace_leaves_no_temp_file(self):
+        root = self.make_rootfs()
+        target = root / TARGET_REL
+        target.mkdir(parents=True)
+        result = self.run_script(root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(target.is_dir())
+        self.assertEqual(list(target.parent.glob(".nvram-*.tmp")), [])
+
+    def test_leading_whitespace_managed_line_fails(self):
+        root = self.make_rootfs("btc_mode=0\n btc_mode=0\n")
         result = self.run_script(root)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((root / TARGET_REL).exists())

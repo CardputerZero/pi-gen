@@ -385,6 +385,14 @@ else
 fi
 
 CARD_NVRAM=$(debugfs -R "cat ${CARD_NVRAM_PATH}" "$TMPDIR/root.ext4" 2>/dev/null || true)
+for card_nvram_key in btc_mode btc_params8 btc_params1; do
+    CARD_NVRAM_ACTIVE=$(printf '%s\n' "$CARD_NVRAM" | grep -Ec "^[[:space:]]*${card_nvram_key}[[:space:]]*=" || true)
+    if [ "$CARD_NVRAM_ACTIVE" = "1" ]; then
+        pass "NVRAM override: exactly one active $card_nvram_key"
+    else
+        fail "NVRAM override: expected one active $card_nvram_key, found $CARD_NVRAM_ACTIVE"
+    fi
+done
 for card_nvram_line in "btc_mode=1" "btc_params8=0x4e20" "btc_params1=0x7530"; do
     CARD_NVRAM_COUNT=$(printf '%s\n' "$CARD_NVRAM" | grep -Fxc -- "$card_nvram_line" || true)
     if [ "$CARD_NVRAM_COUNT" = "1" ]; then
@@ -394,20 +402,31 @@ for card_nvram_line in "btc_mode=1" "btc_params8=0x4e20" "btc_params1=0x7530"; d
     fi
 done
 
-if printf '%s\n' "$CARD_NVRAM" | grep -Eq '^btc_mode=0[[:space:]]*$'; then
+if printf '%s\n' "$CARD_NVRAM" | grep -Eq '^[[:space:]]*btc_mode[[:space:]]*=[[:space:]]*0([[:space:]]|$)'; then
     fail "NVRAM override still has active btc_mode=0"
 else
     pass "NVRAM override: no active btc_mode=0"
 fi
 
-CARD_KVER=$(debugfs -R "ls lib/modules" "$TMPDIR/root.ext4" 2>/dev/null | grep -o '[0-9][^ ]*rpi-v8' | head -1 || true)
-if [ -z "$CARD_KVER" ]; then
+CARD_KVERS=$(debugfs -R "ls lib/modules" "$TMPDIR/root.ext4" 2>/dev/null | grep -o '[0-9][^ ]*rpi-v8' || true)
+if [ -z "$CARD_KVERS" ]; then
     fail "cannot determine kernel version for NVRAM override check"
-elif debugfs -R "stat usr/lib/firmware/updates/${CARD_KVER}/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt" \
-    "$TMPDIR/root.ext4" 2>/dev/null | grep -q "Inode:"; then
-    fail "higher-priority versioned NVRAM override present"
 else
-    pass "no higher-priority versioned NVRAM override"
+    CARD_SHADOW=0
+    while IFS= read -r card_kver; do
+        [ -n "$card_kver" ] || continue
+        for card_suffix in "" ".xz" ".zst"; do
+            if debugfs -R "stat usr/lib/firmware/updates/${card_kver}/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt${card_suffix}" \
+                "$TMPDIR/root.ext4" 2>/dev/null | grep -q "Inode:"; then
+                CARD_SHADOW=1
+            fi
+        done
+    done <<< "$CARD_KVERS"
+    if [ "$CARD_SHADOW" = "1" ]; then
+        fail "higher-priority versioned NVRAM override present"
+    else
+        pass "no higher-priority versioned NVRAM override"
+    fi
 fi
 
 echo ""

@@ -3,9 +3,11 @@ set -uo pipefail
 
 # Override the CYW43439 NVRAM so WiFi/Bluetooth coexistence is enabled
 # (CardputerZero issue #295). The kernel firmware loader searches updates/
-# before the package's brcm/. This generated file is a snapshot: after a
-# firmware-brcm80211 upgrade on the device, delete this file and reboot to
-# fall back to the package NVRAM.
+# before the package's brcm/. The generated snapshot is:
+#   /usr/lib/firmware/updates/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt
+# On the device, deleting that file and rebooting falls back to the package
+# NVRAM (btc_mode=0 again). After a firmware-brcm80211 upgrade, rebuild the
+# image to regenerate the override from the new package NVRAM.
 
 : "${ROOTFS_DIR:?ROOTFS_DIR is required}"
 
