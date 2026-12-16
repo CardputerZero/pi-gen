@@ -333,6 +333,24 @@ class WireplumberPackagesTests(unittest.TestCase):
         self.assertIn("Installed wireplumber version: 0.5.12-1~bpo13+1", result.stdout)
         self.assertTrue((root.parent / "apt.log").exists())
 
+    def test_run_script_skips_exact_minimum_version(self):
+        root, result = self.run_stage_script_full(installed_version="0.5.12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skipping pinned", result.stdout)
+        self.assertFalse((root.parent / "apt.log").exists())
+
+    def test_run_script_installs_prerelease_below_minimum(self):
+        root, result = self.run_stage_script_full(installed_version="0.5.12~rc1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Installed wireplumber version: 0.5.12-1~bpo13+1", result.stdout)
+        self.assertTrue((root.parent / "apt.log").exists())
+
+    def test_run_script_installs_when_not_installed(self):
+        root, result = self.run_stage_script_full(installed_version="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Installed wireplumber version: 0.5.12-1~bpo13+1", result.stdout)
+        self.assertTrue((root.parent / "apt.log").exists())
+
     def test_run_script_skips_newer_than_fixed_version(self):
         root, result = self.run_stage_script_full(installed_version="0.5.13-1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -461,6 +479,20 @@ class WireplumberPackagesTests(unittest.TestCase):
     def test_verify_image_rejects_older_than_fixed_version(self):
         packages = package_status("wireplumber", version="0.5.11-1") + package_status(
             "libwireplumber-0.5-0", version="0.5.11-1"
+        )
+        result = self.run_wireplumber_check(packages)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_accepts_exact_minimum_version(self):
+        packages = package_status("wireplumber", version="0.5.12") + package_status(
+            "libwireplumber-0.5-0", version="0.5.12"
+        )
+        result = self.run_wireplumber_check(packages)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_prerelease_below_minimum(self):
+        packages = package_status("wireplumber", version="0.5.12~rc1") + package_status(
+            "libwireplumber-0.5-0", version="0.5.12~rc1"
         )
         result = self.run_wireplumber_check(packages)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

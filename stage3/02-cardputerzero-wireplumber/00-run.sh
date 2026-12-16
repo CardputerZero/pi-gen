@@ -4,7 +4,7 @@ set -o pipefail
 
 # Require WirePlumber >= 0.5.12 for CardputerZero issue #287: WirePlumber 0.5.8
 # could drop the speaker sink volume attribute before the ALSA node was bound.
-# If the base image already provides a newer version, leave it untouched. This
+# If the installed version is already 0.5.12 or newer, leave the packages untouched. This
 # stage runs after stage3/00-install-packages, which installs WirePlumber via
 # rpd-common, and is skipped on lite builds because stage3 is skipped there.
 
