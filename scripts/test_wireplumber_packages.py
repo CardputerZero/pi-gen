@@ -504,6 +504,11 @@ class WireplumberPackagesTests(unittest.TestCase):
         result = self.run_wireplumber_check(packages)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_verify_image_accepts_newer_without_legacy_checks(self):
+        packages = package_status("wireplumber", version="0.5.13-1")
+        result = self.run_wireplumber_check(packages, alsa=None, pin=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_verify_image_rejects_unconfigured_desktop_package(self):
         packages = package_status(
             "wireplumber",

@@ -17,7 +17,7 @@ check_wireplumber_image() {
     local root_ext4="$1"
     local dpkg_status="$2"
     local is_lite="$3"
-    local volume_conf package block version status_line alsa_lua pending_count pin_file
+    local volume_conf package block version status_line alsa_lua pending_count pin_file wp_version=""
 
     volume_conf=$(debugfs -R "cat etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf" "$root_ext4" 2>/dev/null || true)
     if printf '%s\n' "$volume_conf" | grep -Eq '^[[:space:]]*device\.routes\.default-sink-volume[[:space:]]*=[[:space:]]*0\.216([[:space:]]|$)'; then
@@ -31,7 +31,26 @@ check_wireplumber_image() {
         return 0
     fi
 
-    for package in wireplumber libwireplumber-0.5-0; do
+    for package in wireplumber; do
+        block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
+        version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
+        status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
+        if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
+           [ -n "$version" ] &&
+           dpkg --compare-versions "$version" ge "0.5.12"; then
+            pass "wireplumber package $package $version (>= 0.5.12)"
+            wp_version="$version"
+        else
+            fail "wireplumber package $package missing, not installed, or older than 0.5.12 (found: ${version:-none})"
+        fi
+    done
+
+    if [ -n "$wp_version" ] && dpkg --compare-versions "$wp_version" ge "0.5.13"; then
+        pass "wireplumber $wp_version is newer than 0.5.12 series; skipping legacy package checks"
+        return 0
+    fi
+
+    for package in libwireplumber-0.5-0; do
         block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
         version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
         status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
