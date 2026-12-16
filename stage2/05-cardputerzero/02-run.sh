@@ -191,11 +191,36 @@ install -m 644 files/fixup.dat "${ROOTFS_DIR}/boot/firmware/fixup.dat"
 install -m 644 files/splash.bmp "${ROOTFS_DIR}/boot/firmware/splash.bmp"
 install -m 644 files/CardputerZero_splash_custom.bin \
     "${ROOTFS_DIR}/boot/firmware/CardputerZero_splash_custom.bin"
+install -m 644 files/cardputerzero-guard.img \
+    "${ROOTFS_DIR}/boot/firmware/cardputerzero-guard.img"
+cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
+    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
 sed -i \
     -e '/^splash_screen=/d' \
     -e '/^gpu_mem=/d' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
+sed -i \
     -e '1i splash_screen=CardputerZero_splash_custom.bin\ngpu_mem=128\n' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
+cp "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard" \
     "${ROOTFS_DIR}/boot/firmware/config.txt"
+sed -i \
+    -e '/^splash_screen=/d' \
+    -e '/^kernel=/d' \
+    -e '/^disable_splash=/d' \
+    -e '/^gpu_mem=/d' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt"
+sed -i \
+    -e '1i kernel=cardputerzero-guard.img\ndisable_splash=1\ngpu_mem=128\n' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt"
+cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
+    "${ROOTFS_DIR}/boot/firmware/tryboot.txt"
+sed -i \
+    -e 's/^kernel=.*/kernel=kernel8.img/' \
+    "${ROOTFS_DIR}/boot/firmware/tryboot.txt"
+install -d -m 0755 "${ROOTFS_DIR}/etc"
+printf '1\n' > "${ROOTFS_DIR}/etc/cardputerzero-guard"
+chmod 644 "${ROOTFS_DIR}/etc/cardputerzero-guard"
 # Install APPLaunch normally so dpkg registers the package. Then adjust startup
 # state directly in the rootfs; LaunchWizard controls first-boot APPLaunch start.
 on_chroot << CHROOT
@@ -358,6 +383,13 @@ EOF
 # Disable systemd-backlight auto-start for backlight devices.
 install -d "${ROOTFS_DIR}/etc/systemd/system"
 ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/systemd-backlight@backlight:backlight.service"
+
+# Disable Plymouth shutdown/reboot screens: launching plymouthd after the
+# launcher blanks the panel re-enables the display/backlight and leaves the
+# last framebuffer visible; plymouth-reboot also stalls systemd reboot on this
+# image. Boot Plymouth is left unchanged.
+ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/plymouth-reboot.service"
+ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/plymouth-poweroff.service"
 
 # Modprobe configs
 cat > "${ROOTFS_DIR}/etc/modprobe.d/blacklist-8192cu.conf" << 'EOF'
