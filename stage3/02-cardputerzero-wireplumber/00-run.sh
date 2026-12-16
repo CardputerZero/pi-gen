@@ -34,7 +34,9 @@ DOWNLOAD_DIR=$(mktemp -d "${ROOTFS_DIR}/var/tmp/cardputerzero-wireplumber.XXXXXX
 trap 'rm -rf "$DOWNLOAD_DIR"' EXIT
 
 while read -r checksum filename; do
-    [ -n "$checksum" ] || continue
+    case "$checksum" in
+        ''|\#*) continue ;;
+    esac
     primary="${PRIMARY_URL}${filename}"
     snapshot="${SNAPSHOT_URL}${filename}"
     if ! curl --fail --location --silent --show-error --retry 3 \

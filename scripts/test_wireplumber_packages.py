@@ -27,6 +27,7 @@ ALSA_FIXED_NEWER = (
     "parent:set_managed_pending(id)\nparent:set_managed_pending(id)\nparent:store_managed_object(id, n)\n"
 )
 ALSA_OLD = "parent:set_managed_pending(id)\nparent:store_managed_object(id, node)\n"
+ALSA_NO_STORE = "parent:set_managed_pending(id)\nparent:set_managed_pending(id)\n"
 VOLUME_CONF = "wireplumber.settings = {\n  device.routes.default-sink-volume = 0.216\n}\n"
 PIN_CONF = "Package: wireplumber libwireplumber-0.5-0\nPin: version 0.5.8*\nPin-Priority: -1\n"
 
@@ -183,6 +184,7 @@ class WireplumberPackagesTests(unittest.TestCase):
         self,
         installed_version="0.5.8-2",
         after_version="0.5.12-1~bpo13+1",
+        after_lib_version=None,
         deb_arch="arm64",
         deb_version="0.5.12-1~bpo13+1",
         package_name="wireplumber",
@@ -249,12 +251,17 @@ class WireplumberPackagesTests(unittest.TestCase):
             "esac\n",
             encoding="utf-8",
         )
+        apt_log = base / "apt.log"
         (bin_dir / "apt-get").write_text(
-            '#!/bin/bash\nexit "${FAKE_APT_RC}"\n',
+            '#!/bin/bash\nprintf \'%s\\n\' "$*" >> "${FAKE_APT_LOG}"\nexit "${FAKE_APT_RC}"\n',
             encoding="utf-8",
         )
         (bin_dir / "dpkg-query").write_text(
-            '#!/bin/bash\ncase "$*" in\n  *wireplumber*) echo "${FAKE_AFTER_VERSION}" ;;\nesac\n',
+            "#!/bin/bash\n"
+            'case "$*" in\n'
+            '  *libwireplumber*) echo "${FAKE_AFTER_LIB_VERSION:-${FAKE_AFTER_VERSION}}" ;;\n'
+            '  *wireplumber*) echo "${FAKE_AFTER_VERSION}" ;;\n'
+            "esac\n",
             encoding="utf-8",
         )
         for tool in ("curl", "dpkg-deb", "apt-get", "dpkg-query"):
@@ -288,6 +295,8 @@ class WireplumberPackagesTests(unittest.TestCase):
                 "FAKE_ARTIFACTS": str(artifacts),
                 "FAKE_INSTALLED": installed_version,
                 "FAKE_AFTER_VERSION": after_version,
+                "FAKE_AFTER_LIB_VERSION": after_lib_version or after_version,
+                "FAKE_APT_LOG": str(apt_log),
                 "FAKE_DEB_ARCH": deb_arch,
                 "FAKE_DEB_VERSION": deb_version,
                 "FAKE_PACKAGE_NAME": package_name,
@@ -313,6 +322,22 @@ class WireplumberPackagesTests(unittest.TestCase):
         self.assertTrue((root / "etc/apt/preferences.d/cardputerzero-wireplumber").is_file())
         leftovers = list((root / "var/tmp").glob("cardputerzero-wireplumber.*"))
         self.assertEqual(leftovers, [])
+        apt_log = (root.parent / "apt.log").read_text(encoding="utf-8")
+        self.assertIn("install -y --no-install-recommends", apt_log)
+        self.assertIn("wireplumber_0.5.12-1~bpo13+1_arm64.deb", apt_log)
+        self.assertIn("libwireplumber-0.5-0_0.5.12-1~bpo13+1_arm64.deb", apt_log)
+
+    def test_run_script_skips_boundary_fixed_version(self):
+        root, result = self.run_stage_script_full(installed_version="0.5.11-1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skipping pinned", result.stdout)
+        self.assertFalse((root.parent / "apt.log").exists())
+
+    def test_run_script_installs_buggy_boundary_version(self):
+        root, result = self.run_stage_script_full(installed_version="0.5.10-2")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Installed wireplumber version: 0.5.12-1~bpo13+1", result.stdout)
+        self.assertTrue((root.parent / "apt.log").exists())
 
     def test_run_script_falls_back_to_snapshot(self):
         root, result = self.run_stage_script_full(fail_primary=True)
@@ -324,21 +349,32 @@ class WireplumberPackagesTests(unittest.TestCase):
         root, result = self.run_stage_script_full(deb_arch="armhf")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected package metadata", result.stderr)
+        self.assertFalse((root.parent / "apt.log").exists())
+        self.assertEqual(list((root / "var/tmp").glob("cardputerzero-wireplumber.*")), [])
 
     def test_run_script_rejects_unexpected_package_name(self):
         root, result = self.run_stage_script_full(package_name="evil-package")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected package name", result.stderr)
+        self.assertFalse((root.parent / "apt.log").exists())
 
     def test_run_script_rejects_wrong_deb_version(self):
         root, result = self.run_stage_script_full(deb_version="0.5.8-2")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected package metadata", result.stderr)
+        self.assertFalse((root.parent / "apt.log").exists())
 
     def test_run_script_rejects_post_install_version_mismatch(self):
         root, result = self.run_stage_script_full(after_version="0.5.11-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("expected 0.5.12-1~bpo13+1", result.stdout + result.stderr)
+        self.assertEqual(list((root / "var/tmp").glob("cardputerzero-wireplumber.*")), [])
+
+    def test_run_script_rejects_post_install_library_version_mismatch(self):
+        root, result = self.run_stage_script_full(after_lib_version="0.5.11-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libwireplumber-0.5-0", result.stdout + result.stderr)
+        self.assertEqual(list((root / "var/tmp").glob("cardputerzero-wireplumber.*")), [])
 
     def test_run_script_rejects_apt_install_failure(self):
         root, result = self.run_stage_script_full(apt_rc="1")
@@ -440,10 +476,20 @@ class WireplumberPackagesTests(unittest.TestCase):
         result = self.run_wireplumber_check(packages, alsa=ALSA_OLD)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_verify_image_rejects_missing_alsa_script(self):
+        packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
+        result = self.run_wireplumber_check(packages, alsa=None)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_verify_image_accepts_newer_alsa_variable_name(self):
         packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
         result = self.run_wireplumber_check(packages, alsa=ALSA_FIXED_NEWER)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_alsa_without_store_call(self):
+        packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
+        result = self.run_wireplumber_check(packages, alsa=ALSA_NO_STORE)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_verify_image_rejects_missing_default_volume_config(self):
         packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
@@ -460,6 +506,17 @@ class WireplumberPackagesTests(unittest.TestCase):
         packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
         result = self.run_wireplumber_check(packages, pin=None)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_bad_apt_pin(self):
+        packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
+        bad_pins = (
+            "Package: wireplumber libwireplumber-0.5-0\nPin: version 0.5.8*\nPin-Priority: 500\n",
+            "Package: wireplumber libwireplumber-0.5-0\nPin: version 0.5.12*\nPin-Priority: -1\n",
+        )
+        for bad_pin in bad_pins:
+            with self.subTest(bad_pin=bad_pin):
+                result = self.run_wireplumber_check(packages, pin=bad_pin)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_verify_image_skips_wireplumber_on_lite_image(self):
         result = self.run_wireplumber_check("", alsa=None, pin=None, is_lite="1")
