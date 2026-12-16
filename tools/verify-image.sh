@@ -14,7 +14,7 @@ fail() { echo "  ✗ $1"; ERRORS=$((ERRORS + 1)); }
 pass() { echo "  ✓ $1"; }
 
 IMG_SIZE_BYTES=$(stat -c%s "$IMG" 2>/dev/null || stat -f%z "$IMG")
-EXPECTED_GUARD_SHA256="${EXPECTED_GUARD_SHA256:-5e2e25bbc6aacc3da17e6de5ee2507593ff74cd93b3f5e2500c82a45202f4436}"
+EXPECTED_GUARD_SHA256="${EXPECTED_GUARD_SHA256:-c4b9dcc543b26ad204a8fcbacd3980b31cb22aa50393520e1dfca2c6ca140454}"
 MAX_IMG_SIZE="${MAX_IMG_SIZE:-15888023552}"           # 14.8 GiB product cap
 EXPECTED_IMG_SIZE="${EXPECTED_IMG_SIZE:-15888023552}" # 0 = skip exact check
 IS_LITE=0
