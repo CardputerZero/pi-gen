@@ -14,7 +14,7 @@ fail() { echo "  ✗ $1"; ERRORS=$((ERRORS + 1)); }
 pass() { echo "  ✓ $1"; }
 
 IMG_SIZE_BYTES=$(stat -c%s "$IMG" 2>/dev/null || stat -f%z "$IMG")
-EXPECTED_GUARD_SHA256="${EXPECTED_GUARD_SHA256:-1b6b2c4b4e10a6cca5469a6a261160418f1f1a808cb4c1ad45ea361010b15ed4}"
+EXPECTED_GUARD_SHA256="${EXPECTED_GUARD_SHA256:-5e2e25bbc6aacc3da17e6de5ee2507593ff74cd93b3f5e2500c82a45202f4436}"
 MAX_IMG_SIZE="${MAX_IMG_SIZE:-15888023552}"           # 14.8 GiB product cap
 EXPECTED_IMG_SIZE="${EXPECTED_IMG_SIZE:-15888023552}" # 0 = skip exact check
 IS_LITE=0
@@ -368,6 +368,14 @@ if [ "$ROOTFS_MOUNTED" = 1 ]; then
     else
         fail "cardputer-adb missing or does not update tryboot.txt"
     fi
+
+    for plymouth_unit in plymouth-reboot.service plymouth-poweroff.service; do
+        if [ "$(readlink "$ROOTFS_MOUNT/etc/systemd/system/$plymouth_unit" 2>/dev/null || true)" = "/dev/null" ]; then
+            pass "$plymouth_unit masked (no shutdown/reboot display takeover)"
+        else
+            fail "$plymouth_unit not masked"
+        fi
+    done
 
     RPI_RESIZE_DROPIN="$ROOTFS_MOUNT/etc/systemd/system/rpi-resize.service.d/10-cardputerzero-no-growfs-fstrim.conf"
     if [ -f "$RPI_RESIZE_DROPIN" ] &&

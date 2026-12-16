@@ -384,6 +384,13 @@ EOF
 install -d "${ROOTFS_DIR}/etc/systemd/system"
 ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/systemd-backlight@backlight:backlight.service"
 
+# Disable Plymouth shutdown/reboot screens: launching plymouthd after the
+# launcher blanks the panel re-enables the display/backlight and leaves the
+# last framebuffer visible; plymouth-reboot also stalls systemd reboot on this
+# image. Boot Plymouth is left unchanged.
+ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/plymouth-reboot.service"
+ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/plymouth-poweroff.service"
+
 # Modprobe configs
 cat > "${ROOTFS_DIR}/etc/modprobe.d/blacklist-8192cu.conf" << 'EOF'
 blacklist 8192cu
