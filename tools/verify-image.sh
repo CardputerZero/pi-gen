@@ -13,6 +13,47 @@ trap "rm -rf $TMPDIR" EXIT
 fail() { echo "  ✗ $1"; ERRORS=$((ERRORS + 1)); }
 pass() { echo "  ✓ $1"; }
 
+check_wireplumber_image() {
+    local root_ext4="$1"
+    local dpkg_status="$2"
+    local is_lite="$3"
+    local volume_conf package block version status_line alsa_lua pending_count
+
+    volume_conf=$(debugfs -R "cat etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$volume_conf" | grep -q "device.routes.default-sink-volume = 0.216"; then
+        pass "default volume config 0.216 present"
+    else
+        fail "default volume config 0.216 MISSING"
+    fi
+
+    if [ "$is_lite" = "1" ]; then
+        pass "wireplumber package check skipped on lite image"
+        return 0
+    fi
+
+    for package in wireplumber libwireplumber-0.5-0; do
+        block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
+        version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
+        status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
+        if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
+           [ -n "$version" ] &&
+           dpkg --compare-versions "$version" ge "0.5.11"; then
+            pass "wireplumber package $package $version (>= 0.5.11)"
+        else
+            fail "wireplumber package $package missing, not installed, or older than 0.5.11 (found: ${version:-none})"
+        fi
+    done
+
+    alsa_lua=$(debugfs -R "cat usr/share/wireplumber/scripts/monitors/alsa.lua" "$root_ext4" 2>/dev/null || true)
+    pending_count=$(printf '%s\n' "$alsa_lua" | grep -Fc "parent:set_managed_pending(id)" || true)
+    if [ "${pending_count:-0}" -ge 2 ] &&
+       printf '%s\n' "$alsa_lua" | grep -qF "parent:store_managed_object(id, node)"; then
+        pass "wireplumber alsa.lua contains node-bound volume fix"
+    else
+        fail "wireplumber alsa.lua does not contain node-bound volume fix (set_managed_pending count=${pending_count:-0})"
+    fi
+}
+
 IMG_SIZE_BYTES=$(stat -c%s "$IMG" 2>/dev/null || stat -f%z "$IMG")
 MAX_IMG_SIZE="${MAX_IMG_SIZE:-15888023552}"           # 14.8 GiB product cap
 EXPECTED_IMG_SIZE="${EXPECTED_IMG_SIZE:-15888023552}" # 0 = skip exact check
@@ -455,6 +496,8 @@ if grep -q "^Package: cmatrix$" "$TMPDIR/dpkg_status"; then
 else
     fail "cmatrix NOT installed"
 fi
+
+check_wireplumber_image "$TMPDIR/root.ext4" "$TMPDIR/dpkg_status" "$IS_LITE"
 set -e
 
 echo ""
