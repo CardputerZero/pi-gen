@@ -14,6 +14,7 @@ fail() { echo "  ✗ $1"; ERRORS=$((ERRORS + 1)); }
 pass() { echo "  ✓ $1"; }
 
 IMG_SIZE_BYTES=$(stat -c%s "$IMG" 2>/dev/null || stat -f%z "$IMG")
+EXPECTED_GUARD_SHA256="${EXPECTED_GUARD_SHA256:-5f71b2832f14bc4e04476d397ba8388f52337753b41ba028e0ff9a19afddd241}"
 MAX_IMG_SIZE="${MAX_IMG_SIZE:-15888023552}"           # 14.8 GiB product cap
 EXPECTED_IMG_SIZE="${EXPECTED_IMG_SIZE:-15888023552}" # 0 = skip exact check
 IS_LITE=0
@@ -106,11 +107,11 @@ else
     fail "cardputerzero-guard.img MISSING or empty"
 fi
 
-if grep -aq 'SD:/GUARD.LOG' "$TMPDIR/boot/cardputerzero-guard.img" 2>/dev/null ||
-   grep -aq 'test reboot' "$TMPDIR/boot/cardputerzero-guard.img" 2>/dev/null; then
-    fail "cardputerzero-guard.img contains debug or test modes"
+GUARD_SHA256=$(sha256sum "$TMPDIR/boot/cardputerzero-guard.img" 2>/dev/null | awk '{print $1}')
+if [ "$GUARD_SHA256" = "$EXPECTED_GUARD_SHA256" ]; then
+    pass "cardputerzero-guard.img matches production sha256"
 else
-    pass "cardputerzero-guard.img is a production build"
+    fail "cardputerzero-guard.img sha256 $GUARD_SHA256 != expected $EXPECTED_GUARD_SHA256"
 fi
 
 if [ -s "$TMPDIR/boot/tryboot.txt" ]; then
@@ -119,10 +120,13 @@ else
     fail "tryboot.txt MISSING or empty"
 fi
 
-if [ -s "$TMPDIR/boot/config.txt.pre-guard" ]; then
-    pass "config.txt.pre-guard backup exists"
+if [ -s "$TMPDIR/boot/config.txt.pre-guard" ] &&
+   grep -q '^splash_screen=CardputerZero_splash_custom.bin$' "$TMPDIR/boot/config.txt.pre-guard" 2>/dev/null &&
+   grep -q '^gpu_mem=128$' "$TMPDIR/boot/config.txt.pre-guard" 2>/dev/null &&
+   ! grep -q '^kernel=cardputerzero-guard.img$' "$TMPDIR/boot/config.txt.pre-guard" 2>/dev/null; then
+    pass "config.txt.pre-guard contains pre-guard splash and gpu_mem"
 else
-    fail "config.txt.pre-guard backup MISSING or empty"
+    fail "config.txt.pre-guard backup missing or incomplete"
 fi
 
 if [ "$(head -n1 "$TMPDIR/boot/config.txt" 2>/dev/null)" = "kernel=cardputerzero-guard.img" ]; then
@@ -356,7 +360,10 @@ if [ "$ROOTFS_MOUNTED" = 1 ]; then
     fi
 
     ADB_HELPER="$ROOTFS_MOUNT/usr/share/APPLaunch/adb/cardputer-adb"
-    if [ -f "$ADB_HELPER" ] && grep -q "tryboot.txt" "$ADB_HELPER"; then
+    if [ -f "$ADB_HELPER" ] &&
+        grep -q '^TRYBOOT_TXT=/boot/firmware/tryboot.txt$' "$ADB_HELPER" &&
+        grep -q 'write_config_files peripheral_config_edit' "$ADB_HELPER" &&
+        grep -q 'write_config_files host_config_edit' "$ADB_HELPER"; then
         pass "cardputer-adb updates config.txt and tryboot.txt"
     else
         fail "cardputer-adb missing or does not update tryboot.txt"

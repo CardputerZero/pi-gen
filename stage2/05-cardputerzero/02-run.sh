@@ -197,6 +197,15 @@ cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
     "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
 sed -i \
     -e '/^splash_screen=/d' \
+    -e '/^gpu_mem=/d' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
+sed -i \
+    -e '1i splash_screen=CardputerZero_splash_custom.bin\ngpu_mem=128\n' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
+cp "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard" \
+    "${ROOTFS_DIR}/boot/firmware/config.txt"
+sed -i \
+    -e '/^splash_screen=/d' \
     -e '/^kernel=/d' \
     -e '/^disable_splash=/d' \
     -e '/^gpu_mem=/d' \
