@@ -191,11 +191,27 @@ install -m 644 files/fixup.dat "${ROOTFS_DIR}/boot/firmware/fixup.dat"
 install -m 644 files/splash.bmp "${ROOTFS_DIR}/boot/firmware/splash.bmp"
 install -m 644 files/CardputerZero_splash_custom.bin \
     "${ROOTFS_DIR}/boot/firmware/CardputerZero_splash_custom.bin"
+install -m 644 files/cardputerzero-guard.img \
+    "${ROOTFS_DIR}/boot/firmware/cardputerzero-guard.img"
+cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
+    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
 sed -i \
     -e '/^splash_screen=/d' \
+    -e '/^kernel=/d' \
+    -e '/^disable_splash=/d' \
     -e '/^gpu_mem=/d' \
-    -e '1i splash_screen=CardputerZero_splash_custom.bin\ngpu_mem=128\n' \
     "${ROOTFS_DIR}/boot/firmware/config.txt"
+sed -i \
+    -e '1i kernel=cardputerzero-guard.img\ndisable_splash=1\ngpu_mem=128\n' \
+    "${ROOTFS_DIR}/boot/firmware/config.txt"
+cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
+    "${ROOTFS_DIR}/boot/firmware/tryboot.txt"
+sed -i \
+    -e 's/^kernel=.*/kernel=kernel8.img/' \
+    "${ROOTFS_DIR}/boot/firmware/tryboot.txt"
+install -d -m 0755 "${ROOTFS_DIR}/etc"
+printf '1\n' > "${ROOTFS_DIR}/etc/cardputerzero-guard"
+chmod 644 "${ROOTFS_DIR}/etc/cardputerzero-guard"
 # Install APPLaunch normally so dpkg registers the package. Then adjust startup
 # state directly in the rootfs; LaunchWizard controls first-boot APPLaunch start.
 on_chroot << CHROOT
