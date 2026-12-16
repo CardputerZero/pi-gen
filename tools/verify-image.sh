@@ -13,6 +13,75 @@ trap "rm -rf $TMPDIR" EXIT
 fail() { echo "  ✗ $1"; ERRORS=$((ERRORS + 1)); }
 pass() { echo "  ✓ $1"; }
 
+check_wireplumber_image() {
+    local root_ext4="$1"
+    local dpkg_status="$2"
+    local is_lite="$3"
+    local volume_conf package block version status_line alsa_lua pending_count pin_file wp_version=""
+
+    volume_conf=$(debugfs -R "cat etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$volume_conf" | grep -Eq '^[[:space:]]*device\.routes\.default-sink-volume[[:space:]]*=[[:space:]]*0\.216([[:space:]]|$)'; then
+        pass "default volume config 0.216 present"
+    else
+        fail "default volume config 0.216 MISSING"
+    fi
+
+    if [ "$is_lite" = "1" ]; then
+        pass "wireplumber package check skipped on lite image"
+        return 0
+    fi
+
+    for package in wireplumber; do
+        block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
+        version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
+        status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
+        if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
+           [ -n "$version" ] &&
+           dpkg --compare-versions "$version" ge "0.5.12"; then
+            pass "wireplumber package $package $version (>= 0.5.12)"
+            wp_version="$version"
+        else
+            fail "wireplumber package $package missing, not installed, or older than 0.5.12 (found: ${version:-none})"
+        fi
+    done
+
+    if [ -n "$wp_version" ] && dpkg --compare-versions "$wp_version" ge "0.5.13"; then
+        pass "wireplumber $wp_version is newer than 0.5.12 series; skipping legacy package checks"
+        return 0
+    fi
+
+    for package in libwireplumber-0.5-0; do
+        block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
+        version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
+        status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
+        if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
+           [ -n "$version" ] &&
+           dpkg --compare-versions "$version" ge "0.5.12"; then
+            pass "wireplumber package $package $version (>= 0.5.12)"
+        else
+            fail "wireplumber package $package missing, not installed, or older than 0.5.12 (found: ${version:-none})"
+        fi
+    done
+
+    alsa_lua=$(debugfs -R "cat usr/share/wireplumber/scripts/monitors/alsa.lua" "$root_ext4" 2>/dev/null || true)
+    pending_count=$(printf '%s\n' "$alsa_lua" | grep -Fc "parent:set_managed_pending(id)" || true)
+    if [ "${pending_count:-0}" -ge 2 ] &&
+       printf '%s\n' "$alsa_lua" | grep -Eq 'parent:store_managed_object\(id, [A-Za-z_][A-Za-z0-9_]*\)'; then
+        pass "wireplumber alsa.lua contains node-bound volume fix"
+    else
+        fail "wireplumber alsa.lua does not contain node-bound volume fix (set_managed_pending count=${pending_count:-0})"
+    fi
+
+    pin_file=$(debugfs -R "cat etc/apt/preferences.d/cardputerzero-wireplumber" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$pin_file" | grep -q '^Package: wireplumber libwireplumber-0\.5-0$' &&
+       printf '%s\n' "$pin_file" | grep -q '^Pin: version 0\.5\.8\*$' &&
+       printf '%s\n' "$pin_file" | grep -q '^Pin-Priority: -1$'; then
+        pass "wireplumber apt pin blocks 0.5.8 series"
+    else
+        fail "wireplumber apt pin MISSING or invalid"
+    fi
+}
+
 IMG_SIZE_BYTES=$(stat -c%s "$IMG" 2>/dev/null || stat -f%z "$IMG")
 MAX_IMG_SIZE="${MAX_IMG_SIZE:-15888023552}"           # 14.8 GiB product cap
 EXPECTED_IMG_SIZE="${EXPECTED_IMG_SIZE:-15888023552}" # 0 = skip exact check
@@ -455,6 +524,8 @@ if grep -q "^Package: cmatrix$" "$TMPDIR/dpkg_status"; then
 else
     fail "cmatrix NOT installed"
 fi
+
+check_wireplumber_image "$TMPDIR/root.ext4" "$TMPDIR/dpkg_status" "$IS_LITE"
 set -e
 
 echo ""
