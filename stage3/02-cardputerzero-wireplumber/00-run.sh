@@ -1,5 +1,7 @@
 #!/bin/bash -e
 
+set -o pipefail
+
 # Pin WirePlumber 0.5.12 for CardputerZero issue #287: WirePlumber 0.5.8 could
 # drop the speaker sink volume attribute before the ALSA node was bound. This
 # stage runs after stage3/00-install-packages, which installs WirePlumber via
@@ -38,7 +40,7 @@ while read -r checksum filename; do
     if ! curl --fail --location --silent --show-error --retry 3 \
         --connect-timeout 30 --max-time 600 \
         "$primary" -o "${DOWNLOAD_DIR}/${filename}"; then
-        echo "Primary download failed for ${filename}; trying Debian snapshot"
+        echo "Primary download failed for ${filename}; trying Debian snapshot ${snapshot}"
         curl --fail --location --silent --show-error --retry 3 \
             --connect-timeout 30 --max-time 600 \
             "$snapshot" -o "${DOWNLOAD_DIR}/${filename}"
