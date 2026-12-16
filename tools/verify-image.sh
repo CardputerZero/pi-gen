@@ -37,10 +37,10 @@ check_wireplumber_image() {
         status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
         if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
            [ -n "$version" ] &&
-           dpkg --compare-versions "$version" ge "0.5.11"; then
-            pass "wireplumber package $package $version (>= 0.5.11)"
+           dpkg --compare-versions "$version" ge "0.5.12"; then
+            pass "wireplumber package $package $version (>= 0.5.12)"
         else
-            fail "wireplumber package $package missing, not installed, or older than 0.5.11 (found: ${version:-none})"
+            fail "wireplumber package $package missing, not installed, or older than 0.5.12 (found: ${version:-none})"
         fi
     done
 

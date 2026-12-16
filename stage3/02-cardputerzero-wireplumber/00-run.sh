@@ -2,8 +2,9 @@
 
 set -o pipefail
 
-# Pin WirePlumber 0.5.12 for CardputerZero issue #287: WirePlumber 0.5.8 could
-# drop the speaker sink volume attribute before the ALSA node was bound. This
+# Require WirePlumber >= 0.5.12 for CardputerZero issue #287: WirePlumber 0.5.8
+# could drop the speaker sink volume attribute before the ALSA node was bound.
+# If the base image already provides a newer version, leave it untouched. This
 # stage runs after stage3/00-install-packages, which installs WirePlumber via
 # rpd-common, and is skipped on lite builds because stage3 is skipped there.
 
@@ -15,7 +16,7 @@ PREF="${SCRIPT_DIR}/files/wireplumber.pref"
 PRIMARY_URL="https://deb.debian.org/debian/pool/main/w/wireplumber/"
 SNAPSHOT_URL="https://snapshot.debian.org/archive/debian/20260101T000000Z/pool/main/w/wireplumber/"
 WIREPLUMBER_VERSION="0.5.12-1~bpo13+1"
-MIN_FIX_VERSION="0.5.11"
+MIN_VERSION="0.5.12"
 
 install -d -m 0755 "${ROOTFS_DIR}/etc/apt/preferences.d"
 install -m 644 "${PREF}" "${ROOTFS_DIR}/etc/apt/preferences.d/cardputerzero-wireplumber"
@@ -24,8 +25,8 @@ installed_version="$(on_chroot << 'EOF' | tr -d '\r\n'
 dpkg-query -W -f='${Version}' wireplumber 2>/dev/null || true
 EOF
 )"
-if [ -n "$installed_version" ] && dpkg --compare-versions "$installed_version" ge "$MIN_FIX_VERSION"; then
-    echo "WirePlumber ${installed_version} already includes the ALSA node binding fix (>= ${MIN_FIX_VERSION}); skipping pinned ${WIREPLUMBER_VERSION}"
+if [ -n "$installed_version" ] && dpkg --compare-versions "$installed_version" ge "$MIN_VERSION"; then
+    echo "WirePlumber ${installed_version} is >= ${MIN_VERSION}; skipping pinned ${WIREPLUMBER_VERSION}"
     exit 0
 fi
 
