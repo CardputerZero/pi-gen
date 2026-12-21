@@ -1,0 +1,175 @@
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+STAGE_DIR = REPO_ROOT / "stage2" / "05-cardputerzero"
+RULE_FILE = STAGE_DIR / "files" / "70-cardputerzero-usb-autosuspend.rules"
+STAGE_SCRIPT = STAGE_DIR / "04-run.sh"
+VERIFY_IMAGE = REPO_ROOT / "tools" / "verify-image.sh"
+RULE_REL = "etc/udev/rules.d/70-cardputerzero-usb-autosuspend.rules"
+RULE_NAME = "70-cardputerzero-usb-autosuspend.rules"
+EXPECTED_RULE = (
+    'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", '
+    'ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", '
+    'TEST=="power/control", ATTR{power/control}="auto"'
+)
+
+
+class UsbAutosuspendRuleTests(unittest.TestCase):
+    def test_rule_file_content(self):
+        self.assertTrue(RULE_FILE.is_file(), f"missing rule file: {RULE_FILE}")
+        self.assertFalse(RULE_FILE.stat().st_mode & 0o111, "rule file must not be executable")
+        text = RULE_FILE.read_text(encoding="utf-8")
+        self.assertNotIn("\r", text)
+        self.assertTrue(text.endswith("\n"), "rule file must end with newline")
+        active = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(active, [EXPECTED_RULE])
+
+    def test_scripts_syntax_and_executable(self):
+        self.assertTrue(STAGE_SCRIPT.is_file(), f"missing script: {STAGE_SCRIPT}")
+        self.assertTrue(STAGE_SCRIPT.stat().st_mode & 0o111)
+        for script in (STAGE_SCRIPT, VERIFY_IMAGE):
+            with self.subTest(script=script.name):
+                result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_stage_script_installs_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("var", "usr/share/applications", "usr/bin", "etc/udev/rules.d"):
+                (root / rel).mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ)
+            env["ROOTFS_DIR"] = str(root)
+            result = subprocess.run(
+                ["bash", str(STAGE_SCRIPT)],
+                cwd=STAGE_DIR,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            installed = root / RULE_REL
+            self.assertTrue(installed.is_file(), f"rule not installed: {installed}")
+            self.assertFalse(installed.is_symlink())
+            self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o644)
+            self.assertEqual(installed.read_text(encoding="utf-8"), EXPECTED_RULE + "\n")
+            wrong_dir = root / "usr/lib/udev/rules.d" / RULE_NAME
+            self.assertFalse(wrong_dir.exists(), "rule must be installed in /etc/udev/rules.d")
+
+    def make_ext4(self, files, modes=None, dirs=(), symlinks=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "root"
+        root.mkdir()
+        for rel in dirs:
+            (root / rel).mkdir(parents=True, exist_ok=True)
+        for rel, content in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            path.chmod(0o644)
+        for rel, mode in (modes or {}).items():
+            (root / rel).chmod(mode)
+        for rel, target in (symlinks or {}).items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, path)
+        image = Path(tmp.name) / "root.ext4"
+        subprocess.run(
+            ["mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal", "-d", str(root), str(image), "4096"],
+            check=True,
+            capture_output=True,
+        )
+        return tmp, image
+
+    def run_usb_check(self, files, modes=None, dirs=(), symlinks=None):
+        verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^check_usb_autosuspend_image\(\) \{\n.*?^\}\n", verify_text)
+        self.assertIsNotNone(match, "verify-image.sh has no check_usb_autosuspend_image()")
+        tmp, image = self.make_ext4(files, modes=modes, dirs=dirs, symlinks=symlinks)
+        harness = (
+            "set -euo pipefail\n"
+            "ERRORS=0\n"
+            'pass() { echo "  OK $1"; }\n'
+            'fail() { echo "  FAIL $1"; ERRORS=$((ERRORS+1)); }\n'
+            + match.group(0)
+            + f"check_usb_autosuspend_image '{image}'\n"
+            'exit "$ERRORS"\n'
+        )
+        return subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+
+    def test_verify_image_accepts_valid_rule(self):
+        result = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_accepts_rule_with_comment(self):
+        content = "# CardputerZero built-in SR9900\n\n" + EXPECTED_RULE + "\n"
+        result = self.run_usb_check({RULE_REL: content})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_main_calls_usb_check_once(self):
+        text = VERIFY_IMAGE.read_text(encoding="utf-8")
+        call = 'check_usb_autosuspend_image "$TMPDIR/root.ext4"'
+        self.assertEqual(text.count(call), 1)
+        self.assertRegex(text, r"(?m)^check_usb_autosuspend_image \"\$TMPDIR/root\.ext4\"$")
+
+    def test_verify_image_check_has_no_lite_skip(self):
+        verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^check_usb_autosuspend_image\(\) \{\n.*?^\}\n", verify_text)
+        self.assertIsNotNone(match, "verify-image.sh has no check_usb_autosuspend_image()")
+        self.assertNotIn("IS_LITE", match.group(0))
+
+    def test_verify_image_rejects_missing_rule(self):
+        result = self.run_usb_check({})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_wrong_mode(self):
+        result = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"}, modes={RULE_REL: 0o600})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_wrong_directory(self):
+        result = self.run_usb_check({"usr/lib/udev/rules.d/" + RULE_NAME: EXPECTED_RULE + "\n"})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_directory_at_rule_path(self):
+        result = self.run_usb_check({}, dirs=(RULE_REL,))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_symlink(self):
+        result = self.run_usb_check(
+            {"etc/udev/rules.d/real.rules": EXPECTED_RULE + "\n"},
+            symlinks={RULE_REL: "real.rules"},
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_invalid_rules(self):
+        bad_rules = {
+            "wrong_vendor": EXPECTED_RULE.replace('"0fe6"', '"0fe7"') + "\n",
+            "wrong_product": EXPECTED_RULE.replace('"9900"', '"9901"') + "\n",
+            "autosuspend_on": EXPECTED_RULE.replace('="auto"', '="on"') + "\n",
+            "wrong_action": EXPECTED_RULE.replace('ACTION=="add"', 'ACTION=="bind"') + "\n",
+            "wrong_subsystem": EXPECTED_RULE.replace('SUBSYSTEM=="usb"', 'SUBSYSTEM=="net"') + "\n",
+            "missing_test": EXPECTED_RULE.replace(' TEST=="power/control",', "") + "\n",
+            "attrs": EXPECTED_RULE.replace("ATTR{idVendor}", "ATTRS{idVendor}") + "\n",
+            "uppercase_ids": EXPECTED_RULE.replace('"0fe6"', '"0FE6"') + "\n",
+            "commented": "# " + EXPECTED_RULE + "\n",
+            "extra_conflict": (
+                EXPECTED_RULE
+                + '\nACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0fe6", '
+                + 'ATTR{idProduct}=="9900", ATTR{power/control}="on"\n'
+            ),
+            "crlf": EXPECTED_RULE + "\r\n",
+        }
+        for name, rule in bad_rules.items():
+            with self.subTest(name=name):
+                result = self.run_usb_check({RULE_REL: rule})
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

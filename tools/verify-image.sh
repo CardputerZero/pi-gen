@@ -429,6 +429,32 @@ else
     fail "modprobe.d: rfkill MISSING"
 fi
 
+check_usb_autosuspend_image() {
+    local root_ext4="$1"
+    local rule_path="etc/udev/rules.d/70-cardputerzero-usb-autosuspend.rules"
+    local rule_stat rule_content active_count
+    local expected_rule='ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", TEST=="power/control", ATTR{power/control}="auto"'
+
+    rule_stat=$(debugfs -R "stat ${rule_path}" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$rule_stat" | grep -Eq "Type:[[:space:]]+regular" &&
+       printf '%s\n' "$rule_stat" | grep -Eq "Mode:[[:space:]]+0644"; then
+        pass "udev: SR9900 autosuspend rule present (regular 0644)"
+    else
+        fail "udev: SR9900 autosuspend rule MISSING or wrong type/mode"
+    fi
+
+    rule_content=$(debugfs -R "cat ${rule_path}" "$root_ext4" 2>/dev/null || true)
+    active_count=$(printf '%s\n' "$rule_content" | grep -Ev '^[[:space:]]*(#|$)' | grep -c . || true)
+    if [ "${active_count:-0}" = "1" ] &&
+       printf '%s\n' "$rule_content" | grep -Fqx -- "$expected_rule"; then
+        pass "udev: SR9900 autosuspend rule matches 0fe6:9900"
+    else
+        fail "udev: SR9900 autosuspend rule missing or invalid (active rules: ${active_count:-0})"
+    fi
+}
+
+check_usb_autosuspend_image "$TMPDIR/root.ext4"
+
 echo ""
 echo "[7/7] Packages"
 
