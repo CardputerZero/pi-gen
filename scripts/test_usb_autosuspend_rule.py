@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -38,7 +39,18 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
                 result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_rule_syntax_with_udevadm(self):
+        udevadm = shutil.which("udevadm")
+        if udevadm is None:
+            self.skipTest("udevadm not installed")
+        help_result = subprocess.run([udevadm, "verify", "--help"], capture_output=True, text=True)
+        if help_result.returncode != 0:
+            self.skipTest("udevadm verify not supported")
+        result = subprocess.run([udevadm, "verify", str(RULE_FILE)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_stage_script_installs_rule(self):
+        self.assertTrue(STAGE_SCRIPT.stat().st_mode & 0o111, "stage script must be executable")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel in ("var", "usr/share/applications", "usr/bin", "etc/udev/rules.d"):
@@ -46,7 +58,7 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
             env = dict(os.environ)
             env["ROOTFS_DIR"] = str(root)
             result = subprocess.run(
-                ["bash", str(STAGE_SCRIPT)],
+                [str(STAGE_SCRIPT)],
                 cwd=STAGE_DIR,
                 env=env,
                 capture_output=True,
@@ -60,6 +72,23 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
             self.assertEqual(installed.read_text(encoding="utf-8"), EXPECTED_RULE + "\n")
             wrong_dir = root / "usr/lib/udev/rules.d" / RULE_NAME
             self.assertFalse(wrong_dir.exists(), "rule must be installed in /etc/udev/rules.d")
+
+    def test_stage_script_fails_when_rules_dir_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("var", "usr/share/applications", "usr/bin"):
+                (root / rel).mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ)
+            env["ROOTFS_DIR"] = str(root)
+            result = subprocess.run(
+                [str(STAGE_SCRIPT)],
+                cwd=STAGE_DIR,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / RULE_REL).exists())
 
     def make_ext4(self, files, modes=None, dirs=(), symlinks=None):
         tmp = tempfile.TemporaryDirectory()
@@ -117,6 +146,10 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         call = 'check_usb_autosuspend_image "$TMPDIR/root.ext4"'
         self.assertEqual(text.count(call), 1)
         self.assertRegex(text, r"(?m)^check_usb_autosuspend_image \"\$TMPDIR/root\.ext4\"$")
+        lines = text.splitlines()
+        call_line = next(i for i, line in enumerate(lines, 1) if line == call)
+        extract_line = next(i for i, line in enumerate(lines, 1) if 'of="$TMPDIR/root.ext4"' in line)
+        self.assertGreater(call_line, extract_line)
 
     def test_verify_image_check_has_no_lite_skip(self):
         verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
@@ -124,28 +157,32 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         self.assertIsNotNone(match, "verify-image.sh has no check_usb_autosuspend_image()")
         self.assertNotIn("IS_LITE", match.group(0))
 
+    def assert_usb_check_fails(self, result):
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FAIL udev:", result.stdout, result.stdout + result.stderr)
+
     def test_verify_image_rejects_missing_rule(self):
         result = self.run_usb_check({})
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_wrong_mode(self):
         result = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"}, modes={RULE_REL: 0o600})
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_wrong_directory(self):
         result = self.run_usb_check({"usr/lib/udev/rules.d/" + RULE_NAME: EXPECTED_RULE + "\n"})
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_directory_at_rule_path(self):
         result = self.run_usb_check({}, dirs=(RULE_REL,))
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_symlink(self):
         result = self.run_usb_check(
             {"etc/udev/rules.d/real.rules": EXPECTED_RULE + "\n"},
             symlinks={RULE_REL: "real.rules"},
         )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_invalid_rules(self):
         bad_rules = {
@@ -168,7 +205,7 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         for name, rule in bad_rules.items():
             with self.subTest(name=name):
                 result = self.run_usb_check({RULE_REL: rule})
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assert_usb_check_fails(result)
 
 
 if __name__ == "__main__":
