@@ -17,5 +17,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install ext4 tools
         run: sudo apt-get update && sudo apt-get install -y e2fsprogs
+      - name: Verify udev rule syntax
+        run: udevadm verify stage2/05-cardputerzero/files/70-cardputerzero-usb-autosuspend.rules
       - name: Test USB autosuspend udev rule and image checks
         run: python3 -m unittest discover -s scripts -p 'test_usb_autosuspend_rule.py'

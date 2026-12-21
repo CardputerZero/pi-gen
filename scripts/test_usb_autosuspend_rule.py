@@ -69,7 +69,7 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"rule not installed: {installed}")
             self.assertFalse(installed.is_symlink())
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o644)
-            self.assertEqual(installed.read_text(encoding="utf-8"), EXPECTED_RULE + "\n")
+            self.assertEqual(installed.read_text(encoding="utf-8"), RULE_FILE.read_text(encoding="utf-8"))
             wrong_dir = root / "usr/lib/udev/rules.d" / RULE_NAME
             self.assertFalse(wrong_dir.exists(), "rule must be installed in /etc/udev/rules.d")
 
@@ -144,12 +144,21 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
     def test_verify_image_main_calls_usb_check_once(self):
         text = VERIFY_IMAGE.read_text(encoding="utf-8")
         call = 'check_usb_autosuspend_image "$TMPDIR/root.ext4"'
-        self.assertEqual(text.count(call), 1)
-        self.assertRegex(text, r"(?m)^check_usb_autosuspend_image \"\$TMPDIR/root\.ext4\"$")
         lines = text.splitlines()
-        call_line = next(i for i, line in enumerate(lines, 1) if line == call)
+        call_pattern = re.compile(r"^\s*check_usb_autosuspend_image(?:\s|$)")
+        call_lines = [i for i, line in enumerate(lines, 1) if call_pattern.match(line)]
+        self.assertEqual(len(call_lines), 1, f"expected one check call, found {len(call_lines)}")
+        call_line = call_lines[0]
+        self.assertEqual(lines[call_line - 1], call)
+        definition_pattern = re.compile(r"^check_usb_autosuspend_image\(\) \{$")
+        def_line = next(i for i, line in enumerate(lines, 1) if definition_pattern.match(line))
         extract_line = next(i for i, line in enumerate(lines, 1) if 'of="$TMPDIR/root.ext4"' in line)
+        summary_line = next(i for i, line in enumerate(lines, 1) if "if [ $ERRORS -eq 0 ]; then" in line)
         self.assertGreater(call_line, extract_line)
+        self.assertGreater(call_line, def_line)
+        self.assertLess(call_line, summary_line)
+        previous = next(line for line in reversed(lines[: call_line - 1]) if line.strip())
+        self.assertEqual(previous, "}")
 
     def test_verify_image_check_has_no_lite_skip(self):
         verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
@@ -166,8 +175,10 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_wrong_mode(self):
-        result = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"}, modes={RULE_REL: 0o600})
-        self.assert_usb_check_fails(result)
+        for mode in (0o600, 0o755):
+            with self.subTest(mode=oct(mode)):
+                result = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"}, modes={RULE_REL: mode})
+                self.assert_usb_check_fails(result)
 
     def test_verify_image_rejects_wrong_directory(self):
         result = self.run_usb_check({"usr/lib/udev/rules.d/" + RULE_NAME: EXPECTED_RULE + "\n"})
