@@ -32,10 +32,10 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         self.assertEqual(active, [EXPECTED_RULE])
 
     def test_scripts_syntax_and_executable(self):
-        self.assertTrue(STAGE_SCRIPT.is_file(), f"missing script: {STAGE_SCRIPT}")
-        self.assertTrue(STAGE_SCRIPT.stat().st_mode & 0o111)
         for script in (STAGE_SCRIPT, VERIFY_IMAGE):
             with self.subTest(script=script.name):
+                self.assertTrue(script.is_file(), f"missing script: {script}")
+                self.assertTrue(script.stat().st_mode & 0o111, f"script must be executable: {script}")
                 result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -116,7 +116,7 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         )
         return tmp, image
 
-    def run_usb_check(self, files, modes=None, dirs=(), symlinks=None):
+    def run_usb_check(self, files, modes=None, dirs=(), symlinks=None, env=None):
         verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
         match = re.search(r"(?ms)^check_usb_autosuspend_image\(\) \{\n.*?^\}\n", verify_text)
         self.assertIsNotNone(match, "verify-image.sh has no check_usb_autosuspend_image()")
@@ -130,7 +130,20 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
             + f"check_usb_autosuspend_image '{image}'\n"
             'exit "$ERRORS"\n'
         )
-        return subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
+        return subprocess.run(["bash", "-c", harness], env=run_env, capture_output=True, text=True)
+
+    @staticmethod
+    def previous_code_line(lines, line_number):
+        index = line_number - 2
+        while index >= 0:
+            stripped = lines[index].strip()
+            if stripped and not stripped.startswith("#"):
+                return stripped
+            index -= 1
+        return None
 
     def test_verify_image_accepts_valid_rule(self):
         result = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"})
@@ -145,26 +158,30 @@ class UsbAutosuspendRuleTests(unittest.TestCase):
         text = VERIFY_IMAGE.read_text(encoding="utf-8")
         call = 'check_usb_autosuspend_image "$TMPDIR/root.ext4"'
         lines = text.splitlines()
+        self.assertEqual(len(re.findall(r"\bcheck_usb_autosuspend_image\b", text)), 2)
         call_pattern = re.compile(r"^\s*check_usb_autosuspend_image(?:\s|$)")
         call_lines = [i for i, line in enumerate(lines, 1) if call_pattern.match(line)]
         self.assertEqual(len(call_lines), 1, f"expected one check call, found {len(call_lines)}")
         call_line = call_lines[0]
         self.assertEqual(lines[call_line - 1], call)
         definition_pattern = re.compile(r"^check_usb_autosuspend_image\(\) \{$")
-        def_line = next(i for i, line in enumerate(lines, 1) if definition_pattern.match(line))
+        def_lines = [i for i, line in enumerate(lines, 1) if definition_pattern.match(line)]
+        self.assertEqual(len(def_lines), 1, f"expected one check definition, found {len(def_lines)}")
+        def_line = def_lines[0]
         extract_line = next(i for i, line in enumerate(lines, 1) if 'of="$TMPDIR/root.ext4"' in line)
         summary_line = next(i for i, line in enumerate(lines, 1) if "if [ $ERRORS -eq 0 ]; then" in line)
         self.assertGreater(call_line, extract_line)
         self.assertGreater(call_line, def_line)
         self.assertLess(call_line, summary_line)
-        previous = next(line for line in reversed(lines[: call_line - 1]) if line.strip())
-        self.assertEqual(previous, "}")
+        self.assertEqual(self.previous_code_line(lines, def_line), "fi")
+        self.assertEqual(self.previous_code_line(lines, call_line), "}")
 
-    def test_verify_image_check_has_no_lite_skip(self):
-        verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
-        match = re.search(r"(?ms)^check_usb_autosuspend_image\(\) \{\n.*?^\}\n", verify_text)
-        self.assertIsNotNone(match, "verify-image.sh has no check_usb_autosuspend_image()")
-        self.assertNotIn("IS_LITE", match.group(0))
+    def test_verify_image_checks_lite_image_too(self):
+        lite_env = {"IMG": "cardputerzero-test-lite.img", "IS_LITE": "1"}
+        missing = self.run_usb_check({}, env=lite_env)
+        self.assert_usb_check_fails(missing)
+        valid = self.run_usb_check({RULE_REL: EXPECTED_RULE + "\n"}, env=lite_env)
+        self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
 
     def assert_usb_check_fails(self, result):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
