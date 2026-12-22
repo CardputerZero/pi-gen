@@ -1,4 +1,5 @@
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -28,8 +29,14 @@ class VerifyImageModulesTests(unittest.TestCase):
 
     def run_module_check(self, modules):
         verify_text = VERIFY_IMAGE.read_text(encoding="utf-8")
-        match = re.search(r"(?ms)^REQUIRED_MODULES=\(\n.*?^done\n", verify_text)
-        self.assertIsNotNone(match, "verify-image.sh has no required module check block")
+        fail_fn = re.search(r"^fail\(\) \{[^\n]*\}\n", verify_text, re.MULTILINE)
+        pass_fn = re.search(r"^pass\(\) \{[^\n]*\}\n", verify_text, re.MULTILINE)
+        module_block = re.search(r"(?ms)^REQUIRED_MODULES=\(\n.*?^done\n", verify_text)
+        exit_block = re.search(r"(?ms)^if \[ \$ERRORS -eq 0 \]; then\n.*?^fi\s*\Z", verify_text)
+        self.assertIsNotNone(fail_fn, "verify-image.sh has no fail() definition")
+        self.assertIsNotNone(pass_fn, "verify-image.sh has no pass() definition")
+        self.assertIsNotNone(module_block, "verify-image.sh has no required module check block")
+        self.assertIsNotNone(exit_block, "verify-image.sh has no exit summary block")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
             extra = root / "lib" / "modules" / KVER / "extra"
@@ -37,7 +44,7 @@ class VerifyImageModulesTests(unittest.TestCase):
             for module in modules:
                 (extra / module).write_bytes(b"\x7fELF" + module.encode() + b"\0" * 32)
             image = Path(tmp) / "root.ext4"
-            subprocess.run(
+            mkfs = subprocess.run(
                 [
                     "mke2fs",
                     "-q",
@@ -51,42 +58,60 @@ class VerifyImageModulesTests(unittest.TestCase):
                     str(image),
                     "4096",
                 ],
-                check=True,
                 capture_output=True,
+                text=True,
             )
+            if mkfs.returncode != 0:
+                self.fail(f"mke2fs failed ({mkfs.returncode}): {mkfs.stderr.strip()}")
             harness = (
                 "set -euo pipefail\n"
                 "ERRORS=0\n"
-                'pass() { echo "  OK $1"; }\n'
-                'fail() { echo "  FAIL $1"; ERRORS=$((ERRORS + 1)); }\n'
-                f"TMPDIR='{tmp}'\n" + match.group(0) + 'exit "$ERRORS"\n'
+                f"TMPDIR={shlex.quote(tmp)}\n"
+                + fail_fn.group(0)
+                + pass_fn.group(0)
+                + module_block.group(0)
+                + exit_block.group(0)
             )
-            return subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+            return subprocess.run(
+                ["bash", "-c", harness],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
 
     def test_accepts_renamed_m5_battery_modules(self):
         result = self.run_module_check(NEW_BATTERY_MODULES + OTHER_MODULES)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("OK m5_bq27xxx_battery.ko", result.stdout)
-        self.assertIn("OK m5_bq27xxx_battery_i2c.ko", result.stdout)
+        self.assertIn("✓ m5_bq27xxx_battery.ko (", result.stdout)
+        self.assertIn("✓ m5_bq27xxx_battery_i2c.ko (", result.stdout)
 
     def test_accepts_legacy_battery_module_names(self):
         result = self.run_module_check(LEGACY_BATTERY_MODULES + OTHER_MODULES)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("OK bq27xxx_battery.ko", result.stdout)
-        self.assertIn("OK bq27xxx_battery_i2c.ko", result.stdout)
+        self.assertIn("✓ bq27xxx_battery.ko (", result.stdout)
+        self.assertIn("✓ bq27xxx_battery_i2c.ko (", result.stdout)
 
     def test_rejects_missing_battery_modules(self):
         result = self.run_module_check(OTHER_MODULES)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        failures = [line for line in result.stdout.splitlines() if "FAIL " in line]
-        self.assertEqual(len(failures), 2, result.stdout)
-        self.assertTrue(any("bq27xxx_battery" in line for line in failures), result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        failures = [line.strip() for line in result.stdout.splitlines() if line.startswith("  ✗ ")]
+        self.assertEqual(
+            failures,
+            [
+                "✗ bq27xxx_battery.ko or m5_bq27xxx_battery.ko MISSING",
+                "✗ bq27xxx_battery_i2c.ko or m5_bq27xxx_battery_i2c.ko MISSING",
+            ],
+            result.stdout,
+        )
 
     def test_rejects_missing_other_module(self):
-        modules = NEW_BATTERY_MODULES + tuple(m for m in OTHER_MODULES if m != "m5ioe1.ko")
-        result = self.run_module_check(modules)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("FAIL m5ioe1.ko MISSING", result.stdout)
+        for module in OTHER_MODULES:
+            with self.subTest(module=module):
+                modules = NEW_BATTERY_MODULES + tuple(m for m in OTHER_MODULES if m != module)
+                result = self.run_module_check(modules)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                failures = [line.strip() for line in result.stdout.splitlines() if line.startswith("  ✗ ")]
+                self.assertEqual(failures, [f"✗ {module} MISSING"], result.stdout)
 
 
 if __name__ == "__main__":
