@@ -28,6 +28,12 @@ ALSA_FIXED_NEWER = (
 )
 ALSA_OLD = "parent:set_managed_pending(id)\nparent:store_managed_object(id, node)\n"
 ALSA_NO_STORE = "parent:set_managed_pending(id)\nparent:set_managed_pending(id)\n"
+ALSA_DECOY_STORE = (
+    "parent:set_managed_pending(id)\n"
+    "parent:set_managed_pending(id)\n"
+    "parent:store_managed_object(id, nil)\n"
+    "parent:store_managed_object(id, device)\n"
+)
 VOLUME_CONF = "wireplumber.settings = {\n  device.routes.default-sink-volume = 0.216\n}\n"
 PIN_CONF = "Package: wireplumber libwireplumber-0.5-0\nPin: version 0.5.8*\nPin-Priority: -1\n"
 
@@ -163,20 +169,10 @@ class WireplumberPackagesTests(unittest.TestCase):
         self.assertEqual(leftovers, [])
 
     def test_run_script_rejects_checksum_mismatch(self):
-        tmp, root, curl_log, result = self.run_stage_script(
-            "0.5.8-2",
-            (
-                "out=''\n"
-                "while [ $# -gt 0 ]; do\n"
-                '  case "$1" in -o) out="$2"; shift 2 ;;\n'
-                "    *) shift ;;\n"
-                "  esac\n"
-                "done\n"
-                'printf bad > "$out"\n'
-            ),
-        )
+        root, result = self.run_stage_script_full(corrupt_artifact=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAILED", (result.stdout + result.stderr).upper())
+        self.assertFalse((root.parent / "apt.log").exists())
         leftovers = list((root / "var/tmp").glob("cardputerzero-wireplumber.*"))
         self.assertEqual(leftovers, [])
 
@@ -190,6 +186,7 @@ class WireplumberPackagesTests(unittest.TestCase):
         package_name="wireplumber",
         apt_rc="0",
         fail_primary=False,
+        corrupt_artifact=False,
     ):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -204,9 +201,10 @@ class WireplumberPackagesTests(unittest.TestCase):
         artifacts.mkdir()
         manifest_lines = []
         for filename in EXPECTED_PACKAGES:
-            content = f"fixture {filename}\n".encode()
+            clean_content = f"fixture {filename}\n".encode()
+            content = f"corrupted {filename}\n".encode() if corrupt_artifact else clean_content
             (artifacts / filename).write_bytes(content)
-            manifest_lines.append(f"{hashlib.sha256(content).hexdigest()}  {filename}")
+            manifest_lines.append(f"{hashlib.sha256(clean_content).hexdigest()}  {filename}")
         (stage / "files" / "wireplumber-packages.sha256").write_text(
             "\n".join(manifest_lines) + "\n",
             encoding="utf-8",
@@ -483,6 +481,20 @@ class WireplumberPackagesTests(unittest.TestCase):
         result = self.run_wireplumber_check(packages)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_verify_image_rejects_old_wireplumber_with_new_library(self):
+        packages = package_status("wireplumber", version="0.5.11-1") + package_status(
+            "libwireplumber-0.5-0", version="0.5.12-1~bpo13+1"
+        )
+        result = self.run_wireplumber_check(packages)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_new_wireplumber_with_old_library(self):
+        packages = package_status("wireplumber", version="0.5.12-1~bpo13+1") + package_status(
+            "libwireplumber-0.5-0", version="0.5.8-2"
+        )
+        result = self.run_wireplumber_check(packages)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_verify_image_accepts_exact_minimum_version(self):
         packages = package_status("wireplumber", version="0.5.12") + package_status(
             "libwireplumber-0.5-0", version="0.5.12"
@@ -506,6 +518,11 @@ class WireplumberPackagesTests(unittest.TestCase):
 
     def test_verify_image_accepts_newer_without_legacy_checks(self):
         packages = package_status("wireplumber", version="0.5.13-1")
+        result = self.run_wireplumber_check(packages, alsa=None, pin=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_accepts_exact_newer_series_version(self):
+        packages = package_status("wireplumber", version="0.5.13")
         result = self.run_wireplumber_check(packages, alsa=None, pin=None)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -541,6 +558,11 @@ class WireplumberPackagesTests(unittest.TestCase):
         result = self.run_wireplumber_check(packages, alsa=ALSA_NO_STORE)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_verify_image_rejects_alsa_with_only_decoy_store_calls(self):
+        packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
+        result = self.run_wireplumber_check(packages, alsa=ALSA_DECOY_STORE)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_verify_image_rejects_missing_default_volume_config(self):
         packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
         result = self.run_wireplumber_check(packages, volume=None)
@@ -550,6 +572,12 @@ class WireplumberPackagesTests(unittest.TestCase):
         packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
         commented = "# device.routes.default-sink-volume = 0.216\n"
         result = self.run_wireplumber_check(packages, volume=commented)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_verify_image_rejects_wrong_default_volume_config(self):
+        packages = package_status("wireplumber") + package_status("libwireplumber-0.5-0")
+        wrong = VOLUME_CONF.replace("0.216", "0.064")
+        result = self.run_wireplumber_check(packages, volume=wrong)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_verify_image_rejects_missing_apt_pin(self):
@@ -562,6 +590,8 @@ class WireplumberPackagesTests(unittest.TestCase):
         bad_pins = (
             "Package: wireplumber libwireplumber-0.5-0\nPin: version 0.5.8*\nPin-Priority: 500\n",
             "Package: wireplumber libwireplumber-0.5-0\nPin: version 0.5.12*\nPin-Priority: -1\n",
+            "Package: wireplumber\nPin: version 0.5.8*\nPin-Priority: -1\n",
+            "Package: libwireplumber-0.5-0\nPin: version 0.5.8*\nPin-Priority: -1\n",
         )
         for bad_pin in bad_pins:
             with self.subTest(bad_pin=bad_pin):

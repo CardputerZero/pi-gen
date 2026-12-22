@@ -17,7 +17,7 @@ check_wireplumber_image() {
     local root_ext4="$1"
     local dpkg_status="$2"
     local is_lite="$3"
-    local volume_conf package block version status_line alsa_lua pending_count pin_file wp_version=""
+    local volume_conf package block version status_line alsa_lua pending_count store_calls pin_file wp_version=""
 
     volume_conf=$(debugfs -R "cat etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf" "$root_ext4" 2>/dev/null || true)
     if printf '%s\n' "$volume_conf" | grep -Eq '^[[:space:]]*device\.routes\.default-sink-volume[[:space:]]*=[[:space:]]*0\.216([[:space:]]|$)'; then
@@ -65,8 +65,8 @@ check_wireplumber_image() {
 
     alsa_lua=$(debugfs -R "cat usr/share/wireplumber/scripts/monitors/alsa.lua" "$root_ext4" 2>/dev/null || true)
     pending_count=$(printf '%s\n' "$alsa_lua" | grep -Fc "parent:set_managed_pending(id)" || true)
-    if [ "${pending_count:-0}" -ge 2 ] &&
-       printf '%s\n' "$alsa_lua" | grep -Eq 'parent:store_managed_object\(id, [A-Za-z_][A-Za-z0-9_]*\)'; then
+    store_calls=$(printf '%s\n' "$alsa_lua" | grep -E 'parent:store_managed_object\(id, [A-Za-z_][A-Za-z0-9_]*\)' | grep -Ev 'parent:store_managed_object\(id, (nil|device)\)' || true)
+    if [ "${pending_count:-0}" -ge 2 ] && [ -n "$store_calls" ]; then
         pass "wireplumber alsa.lua contains node-bound volume fix"
     else
         fail "wireplumber alsa.lua does not contain node-bound volume fix (set_managed_pending count=${pending_count:-0})"
