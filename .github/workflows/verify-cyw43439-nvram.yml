@@ -15,5 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Test CYW43439 NVRAM override generator
+      - name: Install ext4 tools
+        run: sudo apt-get update && sudo apt-get install -y e2fsprogs
+      - name: Test CYW43439 NVRAM override and image checks
         run: python3 -m unittest discover -s scripts -p 'test_cyw43439_nvram.py'
