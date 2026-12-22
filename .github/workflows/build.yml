@@ -334,9 +334,11 @@ jobs:
           touch stage3/SKIP_IMAGES stage4/SKIP_IMAGES stage5/SKIP_IMAGES
 
       - name: Build lite image
-        run: sudo GITHUB_TOKEN="${GITHUB_TOKEN}" XZ_DEFAULTS="-T0" ./build.sh
+        run: sudo GITHUB_TOKEN="${GITHUB_TOKEN}" APPLAUNCH_ARTIFACT_URL="${APPLAUNCH_ARTIFACT_URL}" APPLAUNCH_ARTIFACT_TOKEN="${APPLAUNCH_ARTIFACT_TOKEN}" XZ_DEFAULTS="-T0" ./build.sh
         env:
           GITHUB_TOKEN: ${{ secrets.APP_RELEASES_TOKEN || github.token }}
+          APPLAUNCH_ARTIFACT_URL: ${{ inputs.applaunch_artifact_url }}
+          APPLAUNCH_ARTIFACT_TOKEN: ${{ secrets.LAUNCHER_ARTIFACT_TOKEN || secrets.APP_RELEASES_TOKEN || github.token }}
 
       - name: Fix deploy permissions
         run: sudo chown -R $(id -u):$(id -g) deploy/

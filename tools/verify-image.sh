@@ -22,6 +22,224 @@ case "$(basename "$IMG")" in
   *-lite*) IS_LITE=1 ;;
 esac
 
+CARDPUTERZERO_OVERLAYS=(
+    "cardputerzero-v3-overlay"
+    "cardputerzero-v5-overlay"
+    "cardputerzero-overlay"
+)
+
+check_guard_boot_files() {
+    local boot_dir="$1"
+    local found_overlay=""
+    local overlay
+    local guard_sha256=""
+    local kernel_count
+
+    if [ -s "$boot_dir/kernel8.img" ]; then
+        pass "kernel8.img exists ($(stat -c%s "$boot_dir/kernel8.img" 2>/dev/null || stat -f%z "$boot_dir/kernel8.img") bytes)"
+    else
+        fail "kernel8.img MISSING or empty"
+    fi
+
+    if [ -s "$boot_dir/cardputerzero-guard.img" ]; then
+        pass "cardputerzero-guard.img exists ($(stat -c%s "$boot_dir/cardputerzero-guard.img" 2>/dev/null || stat -f%z "$boot_dir/cardputerzero-guard.img") bytes)"
+        guard_sha256=$(sha256sum "$boot_dir/cardputerzero-guard.img" 2>/dev/null | awk '{print $1}' || true)
+        if [ "$guard_sha256" = "$EXPECTED_GUARD_SHA256" ]; then
+            pass "cardputerzero-guard.img matches production sha256"
+        else
+            fail "cardputerzero-guard.img sha256 ${guard_sha256:-unknown} != expected $EXPECTED_GUARD_SHA256"
+        fi
+    else
+        fail "cardputerzero-guard.img MISSING or empty"
+    fi
+
+    if [ -s "$boot_dir/tryboot.txt" ]; then
+        pass "tryboot.txt exists"
+    else
+        fail "tryboot.txt MISSING or empty"
+    fi
+
+    for overlay in "${CARDPUTERZERO_OVERLAYS[@]}"; do
+        if grep -q "dtoverlay=${overlay}" "$boot_dir/config.txt" 2>/dev/null; then
+            found_overlay="$overlay"
+            break
+        fi
+    done
+
+    if [ -n "$found_overlay" ]; then
+        pass "config.txt: dtoverlay=${found_overlay}"
+    else
+        fail "config.txt: missing CardputerZero dtoverlay"
+    fi
+
+    if [ -s "$boot_dir/config.txt.pre-guard" ] &&
+        grep -q '^splash_screen=CardputerZero_splash_custom.bin$' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        grep -q '^gpu_mem=128$' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        grep -q '^auto_initramfs=1$' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        grep -q '^dtoverlay=vc4-kms-v3d,cma-64$' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        grep -q '^dtparam=spi=on$' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        grep -q '^dtparam=i2c_arm=on$' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        { [ -z "$found_overlay" ] || grep -q "dtoverlay=${found_overlay}" "$boot_dir/config.txt.pre-guard" 2>/dev/null; } &&
+        ! grep -q '^kernel=' "$boot_dir/config.txt.pre-guard" 2>/dev/null &&
+        ! grep -q '^disable_splash=' "$boot_dir/config.txt.pre-guard" 2>/dev/null; then
+        pass "config.txt.pre-guard contains complete pre-guard configuration"
+    else
+        fail "config.txt.pre-guard backup missing or incomplete"
+    fi
+
+    if [ "$(head -n1 "$boot_dir/config.txt" 2>/dev/null)" = "kernel=cardputerzero-guard.img" ]; then
+        pass "config.txt: first line kernel=cardputerzero-guard.img"
+    else
+        fail "config.txt: first line must be kernel=cardputerzero-guard.img"
+    fi
+
+    if [ "$(head -n1 "$boot_dir/tryboot.txt" 2>/dev/null)" = "kernel=kernel8.img" ]; then
+        pass "tryboot.txt: first line kernel=kernel8.img"
+    else
+        fail "tryboot.txt: first line must be kernel=kernel8.img"
+    fi
+
+    kernel_count=$(grep -c '^kernel=' "$boot_dir/config.txt" 2>/dev/null || true)
+    if [ "${kernel_count:-0}" = "1" ]; then
+        pass "config.txt: exactly one kernel= line"
+    else
+        fail "config.txt: expected exactly one kernel= line, found ${kernel_count:-0}"
+    fi
+
+    kernel_count=$(grep -c '^kernel=' "$boot_dir/tryboot.txt" 2>/dev/null || true)
+    if [ "${kernel_count:-0}" = "1" ]; then
+        pass "tryboot.txt: exactly one kernel= line"
+    else
+        fail "tryboot.txt: expected exactly one kernel= line, found ${kernel_count:-0}"
+    fi
+
+    if diff -q <(grep -v '^kernel=' "$boot_dir/config.txt" 2>/dev/null) \
+               <(grep -v '^kernel=' "$boot_dir/tryboot.txt" 2>/dev/null) >/dev/null 2>&1; then
+        pass "config.txt and tryboot.txt match except kernel line"
+    else
+        fail "config.txt and tryboot.txt differ beyond kernel line"
+    fi
+
+    if grep -q '^disable_splash=1$' "$boot_dir/config.txt" 2>/dev/null; then
+        pass "config.txt: disable_splash=1"
+    else
+        fail "config.txt: disable_splash=1 missing"
+    fi
+
+    if grep -q '^splash_screen=' "$boot_dir/config.txt" 2>/dev/null; then
+        fail "config.txt: splash_screen should be removed for boot guard"
+    else
+        pass "config.txt: no splash_screen"
+    fi
+
+    if grep -q '^gpu_mem=128$' "$boot_dir/config.txt" 2>/dev/null; then
+        pass "config.txt: gpu_mem=128"
+    else
+        fail "config.txt: gpu_mem=128 missing"
+    fi
+
+    if grep -q '^gpu_mem=128$' "$boot_dir/tryboot.txt" 2>/dev/null; then
+        pass "tryboot.txt: gpu_mem=128"
+    else
+        fail "tryboot.txt: gpu_mem=128 missing"
+    fi
+
+    if grep -q '^kernel=kernel8\.img$' "$boot_dir/tryboot.txt" 2>/dev/null; then
+        pass "tryboot.txt: kernel=kernel8.img"
+    else
+        fail "tryboot.txt: kernel=kernel8.img missing"
+    fi
+
+    if grep -q '^auto_initramfs=1$' "$boot_dir/tryboot.txt" 2>/dev/null; then
+        pass "tryboot.txt: auto_initramfs=1"
+    else
+        fail "tryboot.txt: auto_initramfs=1 missing"
+    fi
+
+    if grep -q '^disable_splash=1$' "$boot_dir/tryboot.txt" 2>/dev/null; then
+        pass "tryboot.txt: disable_splash=1"
+    else
+        fail "tryboot.txt: disable_splash=1 missing"
+    fi
+
+    if grep -q '^splash_screen=' "$boot_dir/tryboot.txt" 2>/dev/null; then
+        fail "tryboot.txt: splash_screen should be removed for boot guard"
+    else
+        pass "tryboot.txt: no splash_screen"
+    fi
+
+    if [ -n "$found_overlay" ]; then
+        if grep -q "dtoverlay=${found_overlay}" "$boot_dir/tryboot.txt" 2>/dev/null; then
+            pass "tryboot.txt: dtoverlay=${found_overlay}"
+        else
+            fail "tryboot.txt: missing CardputerZero dtoverlay"
+        fi
+    fi
+}
+
+check_guard_rootfs() {
+    local rootfs_dir="$1"
+    local adb_helper="$rootfs_dir/usr/share/APPLaunch/adb/cardputer-adb"
+    local plymouth_unit
+    local probe_dir=""
+    local probe_rc=0
+    local probe_ok=0
+
+    if [ -f "$rootfs_dir/etc/cardputerzero-guard" ] &&
+        [ "$(cat "$rootfs_dir/etc/cardputerzero-guard" 2>/dev/null)" = "1" ] &&
+        [ "$(stat -c '%u:%g %a' "$rootfs_dir/etc/cardputerzero-guard" 2>/dev/null)" = "0:0 644" ]; then
+        pass "boot guard capability marker present (root:root 644)"
+    else
+        fail "boot guard capability marker missing, invalid, or wrong ownership/mode"
+    fi
+
+    if [ -f "$adb_helper" ]; then
+        probe_dir=$(mktemp -d)
+        printf 'kernel=cardputerzero-guard.img\n[cm4]\n# otg_mode=1  # disabled by cardputer-adb\n[all]\n#dtoverlay=dwc2,dr_mode=host\ndtoverlay=dwc2,dr_mode=peripheral\n' > "$probe_dir/config.txt"
+        cp "$probe_dir/config.txt" "$probe_dir/tryboot.txt"
+        sed \
+            -e "s#/boot/firmware/config.txt#$probe_dir/config.txt#g" \
+            -e "s#/boot/config.txt#$probe_dir/config.txt#g" \
+            -e "s#/boot/firmware/tryboot.txt#$probe_dir/tryboot.txt#g" \
+            -e "s#/boot/tryboot.txt#$probe_dir/tryboot.txt#g" \
+            "$adb_helper" > "$probe_dir/cardputer-adb"
+        mkdir -p "$probe_dir/bin"
+        printf '#!/bin/sh\nexit 0\n' > "$probe_dir/bin/systemctl"
+        chmod +x "$probe_dir/bin/systemctl"
+        if grep -qF "$probe_dir/config.txt" "$probe_dir/cardputer-adb"; then
+            if PATH="$probe_dir/bin:$PATH" bash "$probe_dir/cardputer-adb" disable >/dev/null 2>&1; then
+                probe_rc=0
+            else
+                probe_rc=$?
+            fi
+            if { [ "$probe_rc" -eq 0 ] || [ "$probe_rc" -eq 10 ]; } &&
+                cmp -s "$probe_dir/config.txt" "$probe_dir/tryboot.txt" &&
+                grep -q '^kernel=cardputerzero-guard.img$' "$probe_dir/config.txt" &&
+                grep -q '^otg_mode=1$' "$probe_dir/config.txt" &&
+                grep -q '^dtoverlay=dwc2,dr_mode=host$' "$probe_dir/config.txt" &&
+                ! grep -q 'dtoverlay=dwc2,dr_mode=peripheral' "$probe_dir/config.txt"; then
+                probe_ok=1
+            fi
+        fi
+        if [ "$probe_ok" = 1 ]; then
+            pass "cardputer-adb updates config.txt and tryboot.txt"
+        else
+            fail "cardputer-adb missing or does not update tryboot.txt"
+        fi
+        rm -rf "$probe_dir"
+    else
+        fail "cardputer-adb missing or does not update tryboot.txt"
+    fi
+
+    for plymouth_unit in plymouth-reboot.service plymouth-poweroff.service plymouth-halt.service plymouth-kexec.service; do
+        if [ "$(readlink "$rootfs_dir/etc/systemd/system/$plymouth_unit" 2>/dev/null || true)" = "/dev/null" ]; then
+            pass "$plymouth_unit masked (no shutdown/reboot display takeover)"
+        else
+            fail "$plymouth_unit not masked"
+        fi
+    done
+}
+
 echo "=========================================="
 echo " CardputerZero Image Verification"
 echo "=========================================="
@@ -95,94 +313,7 @@ else
     fail "initramfs8 MISSING or empty"
 fi
 
-if [ -s "$TMPDIR/boot/kernel8.img" ]; then
-    pass "kernel8.img exists ($(stat -c%s "$TMPDIR/boot/kernel8.img" 2>/dev/null || stat -f%z "$TMPDIR/boot/kernel8.img") bytes)"
-else
-    fail "kernel8.img MISSING or empty"
-fi
-
-if [ -s "$TMPDIR/boot/cardputerzero-guard.img" ]; then
-    pass "cardputerzero-guard.img exists ($(stat -c%s "$TMPDIR/boot/cardputerzero-guard.img" 2>/dev/null || stat -f%z "$TMPDIR/boot/cardputerzero-guard.img") bytes)"
-else
-    fail "cardputerzero-guard.img MISSING or empty"
-fi
-
-GUARD_SHA256=$(sha256sum "$TMPDIR/boot/cardputerzero-guard.img" 2>/dev/null | awk '{print $1}')
-if [ "$GUARD_SHA256" = "$EXPECTED_GUARD_SHA256" ]; then
-    pass "cardputerzero-guard.img matches production sha256"
-else
-    fail "cardputerzero-guard.img sha256 $GUARD_SHA256 != expected $EXPECTED_GUARD_SHA256"
-fi
-
-if [ -s "$TMPDIR/boot/tryboot.txt" ]; then
-    pass "tryboot.txt exists"
-else
-    fail "tryboot.txt MISSING or empty"
-fi
-
-if [ -s "$TMPDIR/boot/config.txt.pre-guard" ] &&
-   grep -q '^splash_screen=CardputerZero_splash_custom.bin$' "$TMPDIR/boot/config.txt.pre-guard" 2>/dev/null &&
-   grep -q '^gpu_mem=128$' "$TMPDIR/boot/config.txt.pre-guard" 2>/dev/null &&
-   ! grep -q '^kernel=cardputerzero-guard.img$' "$TMPDIR/boot/config.txt.pre-guard" 2>/dev/null; then
-    pass "config.txt.pre-guard contains pre-guard splash and gpu_mem"
-else
-    fail "config.txt.pre-guard backup missing or incomplete"
-fi
-
-if [ "$(head -n1 "$TMPDIR/boot/config.txt" 2>/dev/null)" = "kernel=cardputerzero-guard.img" ]; then
-    pass "config.txt: first line kernel=cardputerzero-guard.img"
-else
-    fail "config.txt: first line must be kernel=cardputerzero-guard.img"
-fi
-
-if [ "$(head -n1 "$TMPDIR/boot/tryboot.txt" 2>/dev/null)" = "kernel=kernel8.img" ]; then
-    pass "tryboot.txt: first line kernel=kernel8.img"
-else
-    fail "tryboot.txt: first line must be kernel=kernel8.img"
-fi
-
-if diff -q <(grep -v '^kernel=' "$TMPDIR/boot/config.txt" 2>/dev/null) \
-            <(grep -v '^kernel=' "$TMPDIR/boot/tryboot.txt" 2>/dev/null) >/dev/null 2>&1; then
-    pass "config.txt and tryboot.txt match except kernel line"
-else
-    fail "config.txt and tryboot.txt differ beyond kernel line"
-fi
-
-if grep -q '^disable_splash=1$' "$TMPDIR/boot/config.txt" 2>/dev/null; then
-    pass "config.txt: disable_splash=1"
-else
-    fail "config.txt: disable_splash=1 missing"
-fi
-
-if grep -q '^splash_screen=' "$TMPDIR/boot/config.txt" 2>/dev/null; then
-    fail "config.txt: splash_screen should be removed for boot guard"
-else
-    pass "config.txt: no splash_screen"
-fi
-
-if grep -q '^kernel=kernel8\.img$' "$TMPDIR/boot/tryboot.txt" 2>/dev/null; then
-    pass "tryboot.txt: kernel=kernel8.img"
-else
-    fail "tryboot.txt: kernel=kernel8.img missing"
-fi
-
-if grep -q '^auto_initramfs=1$' "$TMPDIR/boot/tryboot.txt" 2>/dev/null; then
-    pass "tryboot.txt: auto_initramfs=1"
-else
-    fail "tryboot.txt: auto_initramfs=1 missing"
-fi
-
-if grep -q '^disable_splash=1$' "$TMPDIR/boot/tryboot.txt" 2>/dev/null; then
-    pass "tryboot.txt: disable_splash=1"
-else
-    fail "tryboot.txt: disable_splash=1 missing"
-fi
-
-if grep -q '^splash_screen=' "$TMPDIR/boot/tryboot.txt" 2>/dev/null; then
-    fail "tryboot.txt: splash_screen should be removed for boot guard"
-else
-    pass "tryboot.txt: no splash_screen"
-fi
+check_guard_boot_files "$TMPDIR/boot"
 
 if grep -q '^auto_initramfs=1' "$TMPDIR/boot/config.txt" 2>/dev/null; then
     pass "config.txt: auto_initramfs=1"
@@ -207,36 +338,6 @@ if [ -e "$TMPDIR/boot/u-boot.bin" ]; then
     fail "u-boot.bin should be removed from boot partition"
 else
     pass "u-boot.bin absent"
-fi
-
-# Check config.txt. Newer m5stack-linux-dtoverlays split the legacy
-# cardputerzero-overlay into board-revision specific overlays.
-CARDPUTERZERO_OVERLAYS=(
-    "cardputerzero-v3-overlay"
-    "cardputerzero-v5-overlay"
-    "cardputerzero-overlay"
-)
-
-FOUND_CARDPUTERZERO_OVERLAY=""
-for overlay in "${CARDPUTERZERO_OVERLAYS[@]}"; do
-    if grep -q "dtoverlay=${overlay}" "$TMPDIR/boot/config.txt" 2>/dev/null; then
-        FOUND_CARDPUTERZERO_OVERLAY="$overlay"
-        break
-    fi
-done
-
-if [ -n "$FOUND_CARDPUTERZERO_OVERLAY" ]; then
-    pass "config.txt: dtoverlay=${FOUND_CARDPUTERZERO_OVERLAY}"
-else
-    fail "config.txt: missing CardputerZero dtoverlay"
-fi
-
-if [ -n "$FOUND_CARDPUTERZERO_OVERLAY" ]; then
-    if grep -q "dtoverlay=${FOUND_CARDPUTERZERO_OVERLAY}" "$TMPDIR/boot/tryboot.txt" 2>/dev/null; then
-        pass "tryboot.txt: dtoverlay=${FOUND_CARDPUTERZERO_OVERLAY}"
-    else
-        fail "tryboot.txt: missing CardputerZero dtoverlay"
-    fi
 fi
 
 if grep -q "dtparam=spi=on" "$TMPDIR/boot/config.txt" 2>/dev/null; then
@@ -351,31 +452,7 @@ if [ "$ROOTFS_MOUNTED" = 1 ]; then
         pass "no custom initramfs resize hook"
     fi
 
-    if [ -f "$ROOTFS_MOUNT/etc/cardputerzero-guard" ] &&
-        [ "$(cat "$ROOTFS_MOUNT/etc/cardputerzero-guard" 2>/dev/null)" = "1" ] &&
-        [ "$(stat -c '%u:%g %a' "$ROOTFS_MOUNT/etc/cardputerzero-guard" 2>/dev/null)" = "0:0 644" ]; then
-        pass "boot guard capability marker present (root:root 644)"
-    else
-        fail "boot guard capability marker missing, invalid, or wrong ownership/mode"
-    fi
-
-    ADB_HELPER="$ROOTFS_MOUNT/usr/share/APPLaunch/adb/cardputer-adb"
-    if [ -f "$ADB_HELPER" ] &&
-        grep -q '^TRYBOOT_TXT=/boot/firmware/tryboot.txt$' "$ADB_HELPER" &&
-        grep -q 'write_config_files peripheral_config_edit' "$ADB_HELPER" &&
-        grep -q 'write_config_files host_config_edit' "$ADB_HELPER"; then
-        pass "cardputer-adb updates config.txt and tryboot.txt"
-    else
-        fail "cardputer-adb missing or does not update tryboot.txt"
-    fi
-
-    for plymouth_unit in plymouth-reboot.service plymouth-poweroff.service; do
-        if [ "$(readlink "$ROOTFS_MOUNT/etc/systemd/system/$plymouth_unit" 2>/dev/null || true)" = "/dev/null" ]; then
-            pass "$plymouth_unit masked (no shutdown/reboot display takeover)"
-        else
-            fail "$plymouth_unit not masked"
-        fi
-    done
+    check_guard_rootfs "$ROOTFS_MOUNT"
 
     RPI_RESIZE_DROPIN="$ROOTFS_MOUNT/etc/systemd/system/rpi-resize.service.d/10-cardputerzero-no-growfs-fstrim.conf"
     if [ -f "$RPI_RESIZE_DROPIN" ] &&

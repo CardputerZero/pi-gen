@@ -1,0 +1,19 @@
+name: Test Boot Guard Image Checks
+
+on:
+  pull_request:
+  push:
+    branches:
+      - cardputerzero_v1.1
+      - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test boot guard config and image checks
+        run: python3 -m unittest discover -s scripts -p 'test_boot_guard.py'

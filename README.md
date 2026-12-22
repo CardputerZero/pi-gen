@@ -267,6 +267,35 @@ The config file can also be specified on the command line as an argument the `bu
 
 This is parsed after `config` so can be used to override values set there.
 
+## CardputerZero boot guard images
+
+CardputerZero images boot a bare-metal guard (`kernel=cardputerzero-guard.img`) from
+`config.txt` before Linux is loaded. The guard checks the battery: when the battery is
+safe it shows the logo and hands off to Linux through the one-shot `tryboot` flag;
+when the battery is low and not charging it keeps the display and backlight off and
+waits until the battery is safe.
+
+- Linux is loaded from `tryboot.txt` (`kernel=kernel8.img`), not from `config.txt`.
+  Both files must stay identical except for the `kernel=` line.
+- `config.txt.pre-guard` is the complete configuration before the boot guard was
+  installed. To roll back, copy it over `config.txt` and remove `tryboot.txt` and
+  `cardputerzero-guard.img` from the boot partition.
+- On boot-guard images, only `cardputer-adb` updates both `config.txt` and
+  `tryboot.txt`. Other tools that edit only `/boot/firmware/config.txt`, such as
+  `raspi-config`, `rpi-usb-gadget`, `/opt/rpi-config.py`, cloud-init's `rpi` module,
+  or manual edits, do not change the Linux boot configuration: make the same change
+  in `tryboot.txt` too when using them.
+- Build boot-guard images only with an APPLaunch release whose `cardputer-adb`
+  updates `tryboot.txt` and whose launcher supports the boot-guard low-battery path.
+  `tools/verify-image.sh` rejects images built with an older APPLaunch release. Do
+  not ship a boot-guard image with an older launcher: toggling ADB would have no
+  effect after reboot and the low-battery countdown would use the old shutdown path.
+- The guard binary `stage2/05-cardputerzero/files/cardputerzero-guard.img` is built
+  from `kipp7/circle-boot-splash` branch `feat/issue314-boot-guard`, commit
+  `3dc4f8a3e9e64daf7110ecf770a418df6feb5336` (`app/cardputerzero-splash/`) with the
+  production settings (`GUARD_TEST_MODE=0`, no `GUARD_DEBUG_LOG`). When rebuilding it,
+  update `EXPECTED_GUARD_SHA256` in `tools/verify-image.sh` in the same commit.
+
 ## How the build process works
 
 The following process is followed to build images:

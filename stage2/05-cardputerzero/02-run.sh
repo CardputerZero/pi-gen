@@ -191,36 +191,73 @@ install -m 644 files/fixup.dat "${ROOTFS_DIR}/boot/firmware/fixup.dat"
 install -m 644 files/splash.bmp "${ROOTFS_DIR}/boot/firmware/splash.bmp"
 install -m 644 files/CardputerZero_splash_custom.bin \
     "${ROOTFS_DIR}/boot/firmware/CardputerZero_splash_custom.bin"
-install -m 644 files/cardputerzero-guard.img \
-    "${ROOTFS_DIR}/boot/firmware/cardputerzero-guard.img"
-cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
-    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
-sed -i \
-    -e '/^splash_screen=/d' \
-    -e '/^gpu_mem=/d' \
-    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
-sed -i \
-    -e '1i splash_screen=CardputerZero_splash_custom.bin\ngpu_mem=128\n' \
-    "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard"
-cp "${ROOTFS_DIR}/boot/firmware/config.txt.pre-guard" \
-    "${ROOTFS_DIR}/boot/firmware/config.txt"
-sed -i \
-    -e '/^splash_screen=/d' \
-    -e '/^kernel=/d' \
-    -e '/^disable_splash=/d' \
-    -e '/^gpu_mem=/d' \
-    "${ROOTFS_DIR}/boot/firmware/config.txt"
-sed -i \
-    -e '1i kernel=cardputerzero-guard.img\ndisable_splash=1\ngpu_mem=128\n' \
-    "${ROOTFS_DIR}/boot/firmware/config.txt"
-cp "${ROOTFS_DIR}/boot/firmware/config.txt" \
-    "${ROOTFS_DIR}/boot/firmware/tryboot.txt"
-sed -i \
-    -e 's/^kernel=.*/kernel=kernel8.img/' \
-    "${ROOTFS_DIR}/boot/firmware/tryboot.txt"
-install -d -m 0755 "${ROOTFS_DIR}/etc"
-printf '1\n' > "${ROOTFS_DIR}/etc/cardputerzero-guard"
-chmod 644 "${ROOTFS_DIR}/etc/cardputerzero-guard"
+
+write_boot_guard_config() {
+    local boot_dir="$1"
+
+    install -m 644 files/cardputerzero-guard.img "$boot_dir/cardputerzero-guard.img"
+    if [ ! -s "$boot_dir/config.txt.pre-guard" ] ||
+        [ "$(head -n1 "$boot_dir/config.txt" 2>/dev/null)" != "kernel=cardputerzero-guard.img" ] ||
+        grep -q '^kernel=' "$boot_dir/config.txt.pre-guard" 2>/dev/null ||
+        grep -q '^disable_splash=' "$boot_dir/config.txt.pre-guard" 2>/dev/null; then
+        cp "$boot_dir/config.txt" "$boot_dir/config.txt.pre-guard"
+        sed -i \
+            -e '/^splash_screen=/d' \
+            -e '/^kernel=/d' \
+            -e '/^disable_splash=/d' \
+            -e '/^gpu_mem=/d' \
+            "$boot_dir/config.txt.pre-guard"
+        sed -i \
+            -e '1i splash_screen=CardputerZero_splash_custom.bin\ngpu_mem=128\n' \
+            "$boot_dir/config.txt.pre-guard"
+    fi
+    cp "$boot_dir/config.txt.pre-guard" "$boot_dir/config.txt"
+    sed -i \
+        -e '/^splash_screen=/d' \
+        -e '/^kernel=/d' \
+        -e '/^disable_splash=/d' \
+        -e '/^gpu_mem=/d' \
+        "$boot_dir/config.txt"
+    sed -i \
+        -e '1i kernel=cardputerzero-guard.img\ndisable_splash=1\ngpu_mem=128\n' \
+        "$boot_dir/config.txt"
+    cp "$boot_dir/config.txt" "$boot_dir/tryboot.txt"
+    sed -i \
+        -e 's/^kernel=.*/kernel=kernel8.img/' \
+        "$boot_dir/tryboot.txt"
+}
+
+write_boot_guard_marker() {
+    local rootfs_dir="$1"
+
+    install -d -m 0755 "$rootfs_dir/etc"
+    printf '1\n' > "$rootfs_dir/etc/cardputerzero-guard"
+    chmod 644 "$rootfs_dir/etc/cardputerzero-guard"
+}
+
+mask_plymouth_shutdown_services() {
+    local rootfs_dir="$1"
+    local unit
+
+    for unit in plymouth-reboot.service plymouth-poweroff.service plymouth-halt.service plymouth-kexec.service; do
+        ln -sf /dev/null "${rootfs_dir}/etc/systemd/system/${unit}"
+    done
+}
+
+require_guard_adb_helper() {
+    local helper="$1"
+
+    if [ ! -f "$helper" ] ||
+        ! grep -q '^TRYBOOT_TXT=/boot/firmware/tryboot.txt$' "$helper" ||
+        ! grep -q 'write_config_files peripheral_config_edit' "$helper" ||
+        ! grep -q 'write_config_files host_config_edit' "$helper"; then
+        echo "ERROR: installed APPLaunch cardputer-adb does not update tryboot.txt; boot-guard images require a newer APPLaunch release" >&2
+        return 1
+    fi
+}
+
+write_boot_guard_config "${ROOTFS_DIR}/boot/firmware"
+write_boot_guard_marker "${ROOTFS_DIR}"
 # Install APPLaunch normally so dpkg registers the package. Then adjust startup
 # state directly in the rootfs; LaunchWizard controls first-boot APPLaunch start.
 on_chroot << CHROOT
@@ -241,6 +278,8 @@ if [ ! -x "${ROOTFS_DIR}/usr/share/APPLaunch/bin/LaunchWizard" ]; then
     echo "ERROR: LaunchWizard missing from installed APPLaunch package"
     exit 1
 fi
+
+require_guard_adb_helper "${ROOTFS_DIR}/usr/share/APPLaunch/adb/cardputer-adb"
 
 install -d "${ROOTFS_DIR}/usr/lib/systemd/system"
 cat > "${ROOTFS_DIR}/usr/lib/systemd/system/LaunchWizard.service" << 'EOF'
@@ -384,12 +423,11 @@ EOF
 install -d "${ROOTFS_DIR}/etc/systemd/system"
 ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/systemd-backlight@backlight:backlight.service"
 
-# Disable Plymouth shutdown/reboot screens: launching plymouthd after the
-# launcher blanks the panel re-enables the display/backlight and leaves the
-# last framebuffer visible; plymouth-reboot also stalls systemd reboot on this
+# Disable Plymouth shutdown screens: launching plymouthd after the launcher
+# blanks the panel re-enables the display/backlight and leaves the last
+# framebuffer visible; plymouth-reboot also stalls systemd reboot on this
 # image. Boot Plymouth is left unchanged.
-ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/plymouth-reboot.service"
-ln -sf /dev/null "${ROOTFS_DIR}/etc/systemd/system/plymouth-poweroff.service"
+mask_plymouth_shutdown_services "${ROOTFS_DIR}"
 
 # Modprobe configs
 cat > "${ROOTFS_DIR}/etc/modprobe.d/blacklist-8192cu.conf" << 'EOF'
