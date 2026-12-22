@@ -1,0 +1,21 @@
+name: Test Verify Image Kernel Modules
+
+on:
+  pull_request:
+  push:
+    branches:
+      - cardputerzero_v1.1
+      - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install ext4 tools
+        run: sudo apt-get update && sudo apt-get install -y e2fsprogs
+      - name: Test kernel module verification
+        run: python3 -m unittest discover -s scripts -p 'test_verify_image_modules.py'

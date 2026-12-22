@@ -345,9 +345,10 @@ fi
 echo ""
 echo "[4/7] Kernel modules (/lib/modules/*/extra/)"
 
+# m5stack-linux-dtoverlays renamed the battery modules with the m5_ prefix.
 REQUIRED_MODULES=(
-    "bq27xxx_battery.ko"  
-    "bq27xxx_battery_i2c.ko"
+    "bq27xxx_battery.ko|m5_bq27xxx_battery.ko"
+    "bq27xxx_battery_i2c.ko|m5_bq27xxx_battery_i2c.ko"
     "m5ioe1.ko"
     "tca8418_keypad_m5stack.ko"
     "es8389_m5stack.ko"
@@ -358,11 +359,19 @@ REQUIRED_MODULES=(
 for mod in "${REQUIRED_MODULES[@]}"; do
     if debugfs -R "ls lib/modules" "$TMPDIR/root.ext4" 2>/dev/null | grep -q .; then
         KVER=$(debugfs -R "ls lib/modules" "$TMPDIR/root.ext4" 2>/dev/null | grep -o '[0-9][^ ]*rpi-v8')
-        if debugfs -R "stat lib/modules/${KVER}/extra/${mod}" "$TMPDIR/root.ext4" 2>/dev/null | grep -q "Size:"; then
-            SIZE=$(debugfs -R "stat lib/modules/${KVER}/extra/${mod}" "$TMPDIR/root.ext4" 2>/dev/null | grep "Size:" | awk '{print $2}')
-            pass "$mod ($SIZE bytes)"
+        FOUND_MOD=""
+        IFS='|' read -ra MODULE_CANDIDATES <<< "$mod"
+        for candidate in "${MODULE_CANDIDATES[@]}"; do
+            if debugfs -R "stat lib/modules/${KVER}/extra/${candidate}" "$TMPDIR/root.ext4" 2>/dev/null | grep -q "Size:"; then
+                FOUND_MOD="$candidate"
+                break
+            fi
+        done
+        if [ -n "$FOUND_MOD" ]; then
+            SIZE=$(debugfs -R "stat lib/modules/${KVER}/extra/${FOUND_MOD}" "$TMPDIR/root.ext4" 2>/dev/null | grep "Size:" | awk '{print $2}')
+            pass "$FOUND_MOD ($SIZE bytes)"
         else
-            fail "$mod MISSING"
+            fail "${mod//|/ or } MISSING"
         fi
     fi
 done
