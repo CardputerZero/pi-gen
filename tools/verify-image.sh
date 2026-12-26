@@ -415,8 +415,8 @@ echo ""
 echo "[4/7] Kernel modules (/lib/modules/*/extra/)"
 
 REQUIRED_MODULES=(
-    "bq27xxx_battery.ko"  
-    "bq27xxx_battery_i2c.ko"
+    "m5_bq27xxx_battery.ko"
+    "m5_bq27xxx_battery_i2c.ko"
     "m5ioe1.ko"
     "tca8418_keypad_m5stack.ko"
     "es8389_m5stack.ko"
