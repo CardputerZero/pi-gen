@@ -13,6 +13,75 @@ trap "rm -rf $TMPDIR" EXIT
 fail() { echo "  ✗ $1"; ERRORS=$((ERRORS + 1)); }
 pass() { echo "  ✓ $1"; }
 
+check_wireplumber_image() {
+    local root_ext4="$1"
+    local dpkg_status="$2"
+    local is_lite="$3"
+    local volume_conf package block version status_line alsa_lua pending_count store_calls pin_file wp_version=""
+
+    volume_conf=$(debugfs -R "cat etc/wireplumber/wireplumber.conf.d/50-cardputerzero-default-volume.conf" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$volume_conf" | grep -Eq '^[[:space:]]*device\.routes\.default-sink-volume[[:space:]]*=[[:space:]]*0\.216([[:space:]]|$)'; then
+        pass "default volume config 0.216 present"
+    else
+        fail "default volume config 0.216 MISSING"
+    fi
+
+    if [ "$is_lite" = "1" ]; then
+        pass "wireplumber package check skipped on lite image"
+        return 0
+    fi
+
+    for package in wireplumber; do
+        block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
+        version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
+        status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
+        if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
+           [ -n "$version" ] &&
+           dpkg --compare-versions "$version" ge "0.5.12"; then
+            pass "wireplumber package $package $version (>= 0.5.12)"
+            wp_version="$version"
+        else
+            fail "wireplumber package $package missing, not installed, or older than 0.5.12 (found: ${version:-none})"
+        fi
+    done
+
+    if [ -n "$wp_version" ] && dpkg --compare-versions "$wp_version" ge "0.5.13"; then
+        pass "wireplumber $wp_version is newer than 0.5.12 series; skipping legacy package checks"
+        return 0
+    fi
+
+    for package in libwireplumber-0.5-0; do
+        block=$(sed -n "/^Package: ${package}$/,/^$/p" "$dpkg_status")
+        version=$(printf '%s\n' "$block" | awk '$1 == "Version:" { print $2; exit }')
+        status_line=$(printf '%s\n' "$block" | awk '$1 == "Status:" { print $0; exit }')
+        if printf '%s\n' "$status_line" | grep -q "install ok installed" &&
+           [ -n "$version" ] &&
+           dpkg --compare-versions "$version" ge "0.5.12"; then
+            pass "wireplumber package $package $version (>= 0.5.12)"
+        else
+            fail "wireplumber package $package missing, not installed, or older than 0.5.12 (found: ${version:-none})"
+        fi
+    done
+
+    alsa_lua=$(debugfs -R "cat usr/share/wireplumber/scripts/monitors/alsa.lua" "$root_ext4" 2>/dev/null || true)
+    pending_count=$(printf '%s\n' "$alsa_lua" | grep -Fc "parent:set_managed_pending(id)" || true)
+    store_calls=$(printf '%s\n' "$alsa_lua" | grep -E 'parent:store_managed_object\(id, [A-Za-z_][A-Za-z0-9_]*\)' | grep -Ev 'parent:store_managed_object\(id, (nil|device)\)' || true)
+    if [ "${pending_count:-0}" -ge 2 ] && [ -n "$store_calls" ]; then
+        pass "wireplumber alsa.lua contains node-bound volume fix"
+    else
+        fail "wireplumber alsa.lua does not contain node-bound volume fix (set_managed_pending count=${pending_count:-0})"
+    fi
+
+    pin_file=$(debugfs -R "cat etc/apt/preferences.d/cardputerzero-wireplumber" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$pin_file" | grep -q '^Package: wireplumber libwireplumber-0\.5-0$' &&
+       printf '%s\n' "$pin_file" | grep -q '^Pin: version 0\.5\.8\*$' &&
+       printf '%s\n' "$pin_file" | grep -q '^Pin-Priority: -1$'; then
+        pass "wireplumber apt pin blocks 0.5.8 series"
+    else
+        fail "wireplumber apt pin MISSING or invalid"
+    fi
+}
+
 IMG_SIZE_BYTES=$(stat -c%s "$IMG" 2>/dev/null || stat -f%z "$IMG")
 MAX_IMG_SIZE="${MAX_IMG_SIZE:-15888023552}"           # 14.8 GiB product cap
 EXPECTED_IMG_SIZE="${EXPECTED_IMG_SIZE:-15888023552}" # 0 = skip exact check
@@ -346,8 +415,8 @@ echo ""
 echo "[4/7] Kernel modules (/lib/modules/*/extra/)"
 
 REQUIRED_MODULES=(
-    "bq27xxx_battery.ko"  
-    "bq27xxx_battery_i2c.ko"
+    "m5_bq27xxx_battery.ko"
+    "m5_bq27xxx_battery_i2c.ko"
     "m5ioe1.ko"
     "tca8418_keypad_m5stack.ko"
     "es8389_m5stack.ko"
@@ -493,6 +562,32 @@ else
     fail "modprobe.d: rfkill MISSING"
 fi
 
+check_usb_autosuspend_image() {
+    local root_ext4="$1"
+    local rule_path="etc/udev/rules.d/70-cardputerzero-usb-autosuspend.rules"
+    local rule_stat rule_content active_count
+    local expected_rule='ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fe6", ATTR{idProduct}=="9900", TEST=="power/control", ATTR{power/control}="auto"'
+
+    rule_stat=$(debugfs -R "stat ${rule_path}" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$rule_stat" | grep -Eq "Type:[[:space:]]+regular" &&
+       printf '%s\n' "$rule_stat" | grep -Eq "Mode:[[:space:]]+0644"; then
+        pass "udev: SR9900 autosuspend rule present (regular 0644)"
+    else
+        fail "udev: SR9900 autosuspend rule MISSING or wrong type/mode"
+    fi
+
+    rule_content=$(debugfs -R "cat ${rule_path}" "$root_ext4" 2>/dev/null || true)
+    active_count=$(printf '%s\n' "$rule_content" | grep -Ev '^[[:space:]]*(#|$)' | grep -c . || true)
+    if [ "${active_count:-0}" = "1" ] &&
+       printf '%s\n' "$rule_content" | grep -Fqx -- "$expected_rule"; then
+        pass "udev: SR9900 autosuspend rule matches 0fe6:9900"
+    else
+        fail "udev: SR9900 autosuspend rule missing or invalid (active rules: ${active_count:-0})"
+    fi
+}
+
+check_usb_autosuspend_image "$TMPDIR/root.ext4"
+
 echo ""
 echo "[7/7] Packages"
 
@@ -519,6 +614,8 @@ if grep -q "^Package: cmatrix$" "$TMPDIR/dpkg_status"; then
 else
     fail "cmatrix NOT installed"
 fi
+
+check_wireplumber_image "$TMPDIR/root.ext4" "$TMPDIR/dpkg_status" "$IS_LITE"
 set -e
 
 echo ""
