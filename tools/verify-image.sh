@@ -444,6 +444,70 @@ else
     fail "dtoverlays source commit MISSING or invalid"
 fi
 
+check_cyw43439_nvram_image() {
+    local root_ext4="$1"
+    local card_nvram_path="usr/lib/firmware/updates/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt"
+    local card_nvram_stat card_nvram card_nvram_active card_nvram_count
+    local card_kvers card_shadow card_kver card_suffix card_nvram_key card_nvram_line
+
+    card_nvram_stat=$(debugfs -R "stat ${card_nvram_path}" "$root_ext4" 2>/dev/null || true)
+    if printf '%s\n' "$card_nvram_stat" | grep -Eq "Type:[[:space:]]+regular" &&
+       printf '%s\n' "$card_nvram_stat" | grep -Eq "Mode:[[:space:]]+0644"; then
+        pass "brcmfmac43439 NVRAM override present (regular 0644)"
+    else
+        fail "brcmfmac43439 NVRAM override MISSING or wrong type/mode"
+    fi
+
+    card_nvram=$(debugfs -R "cat ${card_nvram_path}" "$root_ext4" 2>/dev/null || true)
+    for card_nvram_key in btc_mode btc_params8 btc_params1; do
+        card_nvram_active=$(printf '%s\n' "$card_nvram" | grep -Ec "^[[:space:]]*${card_nvram_key}[[:space:]]*=" || true)
+        if [ "$card_nvram_active" = "1" ]; then
+            pass "NVRAM override: exactly one active $card_nvram_key"
+        else
+            fail "NVRAM override: expected one active $card_nvram_key, found $card_nvram_active"
+        fi
+    done
+    for card_nvram_line in "btc_mode=1" "btc_params8=0x4e20" "btc_params1=0x7530"; do
+        card_nvram_count=$(printf '%s\n' "$card_nvram" | grep -Fxc -- "$card_nvram_line" || true)
+        if [ "$card_nvram_count" = "1" ]; then
+            pass "NVRAM override: $card_nvram_line"
+        else
+            fail "NVRAM override: $card_nvram_line missing or duplicated (count=$card_nvram_count)"
+        fi
+    done
+
+    if [ -z "$card_nvram" ]; then
+        fail "NVRAM override content is empty or unreadable"
+    elif printf '%s\n' "$card_nvram" | grep -Eq '^[[:space:]]*btc_mode[[:space:]]*=[[:space:]]*0([[:space:]]|$)'; then
+        fail "NVRAM override still has active btc_mode=0"
+    else
+        pass "NVRAM override: no active btc_mode=0"
+    fi
+
+    card_kvers=$(debugfs -R "ls lib/modules" "$root_ext4" 2>/dev/null | grep -o '[0-9][^ ]*rpi-v8' || true)
+    if [ -z "$card_kvers" ]; then
+        fail "cannot determine kernel version for NVRAM override check"
+    else
+        card_shadow=0
+        while IFS= read -r card_kver; do
+            [ -n "$card_kver" ] || continue
+            for card_suffix in "" ".xz" ".zst"; do
+                if debugfs -R "stat usr/lib/firmware/updates/${card_kver}/brcm/brcmfmac43439-sdio.raspberrypi,0-compute-module.txt${card_suffix}" \
+                    "$root_ext4" 2>/dev/null | grep -q "Inode:"; then
+                    card_shadow=1
+                fi
+            done
+        done <<< "$card_kvers"
+        if [ "$card_shadow" = "1" ]; then
+            fail "higher-priority versioned NVRAM override present"
+        else
+            pass "no higher-priority versioned NVRAM override"
+        fi
+    fi
+}
+
+check_cyw43439_nvram_image "$TMPDIR/root.ext4"
+
 echo ""
 echo "[5/7] APPLaunch"
 
